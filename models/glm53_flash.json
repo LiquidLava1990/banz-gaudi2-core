@@ -2,12 +2,13 @@
   "schema_version": 1,
   "model_id": "glm-5.3-flash",
   "family": "hybrid_kda_mla_dsa_mhc_moe",
+  "thinking_efforts": ["high", "max"],
   "hf_reference": {
     "model_type": "glm5_next_text",
     "architectures": [
       "Glm5NextForConditionalGeneration"
     ],
-    "checkpoint_hint": "/mnt/fastmodels/GLM-5.3-Flash-FP8",
+    "checkpoint_hint": "/data/models/GLM-5.3-Flash-FP8",
     "quantization": "fp8_e4m3_block128_dynamic_act",
     "multimodal_vision": true
   },

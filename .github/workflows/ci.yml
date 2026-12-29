@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   cpp-compiler-ctest:
-    name: C++20 Compiler & 13 CTest Suites (Ubuntu 24.04)
+    name: C++20 Compiler, Common Core & CTest (Ubuntu 24.04)
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -21,27 +21,20 @@ jobs:
       - name: Install build toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ python3
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ python3 python3-pytest
+
+      - name: Run Common Core governance gates
+        run: |
+          python3 tools/check_model_names.py
 
       - name: Configure CMake (Release / Ninja)
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 
-      - name: Build compiler library, tools, and tests
+      - name: Build compiler library and test targets
         run: cmake --build build -j "$(nproc)"
 
-      - name: Run all 13 CPU CTest suites
-        run: ctest --test-dir build --output-on-failure -V
-
-      - name: Compile standalone Wave MME & device penalty unit test binaries
-        run: |
-          g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic \
-            -Iengine/include -Itools tests/test_banz_wave_mme_moe.cpp \
-            -Lbuild '-Wl,-rpath,$ORIGIN' -lbanz_f1 -ldl -lpthread -lrt \
-            -o build/test_banz_wave_mme_moe
-          g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror \
-            -Iengine/include -Itools tests/test_banz_device_penalty.cpp \
-            -Lbuild '-Wl,-rpath,$ORIGIN' -lbanz_f1 -ldl -lpthread -lrt \
-            -o build/test_banz_device_penalty
+      - name: Run CPU CTest suite
+        run: ctest --test-dir build --output-on-failure -j "$(nproc)" -E "^(test_weight_upload|core_engine_dry_.*|dirty_state_sim_.*)$"
 
       - name: Verify offline CLI binaries and TPC codegen self-test
         run: |

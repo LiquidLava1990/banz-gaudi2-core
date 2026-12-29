@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <limits>
 #include <utility>
@@ -268,7 +269,7 @@ bool Depth2MtpRing::complete_slot(uint32_t slot_idx, const MtpState& device_stat
         return false;
     }
 
-    // Audit A P1-9 (stale D2H guard): `mtp_verify_advance_bf16.c` increments `step_seq_id`
+    // Review A P1-9 (stale D2H guard): `mtp_verify_advance_bf16.c` increments `step_seq_id`
     // by 1 on-device starting from 0, so queued `step_id` N must report `step_seq_id == N + 1`.
     const int32_t expected_seq_id =
         static_cast<int32_t>(static_cast<uint32_t>(slots_[s].queued_step_id + 1ULL));
@@ -693,7 +694,7 @@ bool HybridSpecStateBank::init(uint32_t max_seqs,
 
     try {
         seqs_.assign(static_cast<size_t>(max_seqs), SeqEntry{});
-    } catch (...) {
+    } catch (const std::exception&) {
         return false;
     }
 

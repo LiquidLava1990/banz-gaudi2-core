@@ -26,12 +26,12 @@ inline void clear_tl_error() noexcept {
 inline void set_tl_error(const char* msg) noexcept {
     try {
         g_last_error = (msg != nullptr) ? msg : "";
-    } catch (...) {
+    } catch (const std::exception&) {
         g_last_error.clear();
     }
 }
 
-// Explicit GeDrafterKind validation (closes Audit W7 P1-2: GE_DRAFTER_PROMPT_LOOKUP = 6 is a
+// Explicit GeDrafterKind validation (closes Review W7 P1-2: GE_DRAFTER_PROMPT_LOOKUP = 6 is a
 // zero-weight host-side Rust control-plane drafter in server/src/prompt_lookup.rs; unknown
 // values > 6 fail closed with GE_ERR_INVALID_ARG instead of falling through silently).
 GeStatus validate_drafter_kind(uint32_t raw_kind, GeDrafterKind& out_kind) {
@@ -94,9 +94,6 @@ GeStatus invoke_guarded(Fn&& fn) noexcept {
     } catch (const std::exception& e) {
         set_tl_error(e.what() ? e.what() : "internal C++ exception");
         return GE_ERR_INTERNAL;
-    } catch (...) {
-        set_tl_error("unknown internal exception");
-        return GE_ERR_INTERNAL;
     }
 }
 
@@ -150,7 +147,7 @@ GeStatus ge_engine_create(const GeEngineConfig* cfg, GeEngine** out_engine) {
 void ge_engine_destroy(GeEngine* engine) {
     try {
         delete engine;
-    } catch (...) {
+    } catch (const std::exception&) {
     }
 }
 
@@ -163,7 +160,7 @@ uint32_t ge_select_draft_k(const GeEngine* engine, uint32_t active_decode_seqs) 
             return engine->rt->select_draft_k(active_decode_seqs);
         }
         return engine->rt->select_draft_k(active_decode_seqs);
-    } catch (...) {
+    } catch (const std::exception&) {
         return 0u;
     }
 }

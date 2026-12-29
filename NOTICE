@@ -1,4 +1,4 @@
-banz-gaudi-compiler
+banz-f1-engine
 Copyright (c) 2026 LiquidLava1990 / Banz F1 Project Contributors
 
 This product is dual-licensed under the GNU Affero General Public License v3.0
@@ -8,7 +8,98 @@ or later (AGPL-3.0-or-later; see LICENSE) and a Commercial License
 Third-party permissive components listed below retain their original
 Apache-2.0 / MIT / open license terms and copyright notices.
 
-----
+================================================================================
+Vendored and Modified Apache-2.0 Derivatives
+================================================================================
+
+This repository includes modified derivatives of the following crates from
+Resin (https://github.com/ekzhang/resin), originally licensed under the Apache
+License, Version 2.0:
+
+  - server/crates/resin-core   (Modified for Banz F1 Engine)
+  - server/crates/resin-http   (Modified for Banz F1 Engine)
+  - server/crates/resin-recipe (Modified for Banz F1 Engine)
+
+Summary of modifications per Apache License 2.0 Section 4(b):
+  - Adapted workspace crate manifests and re-exports to build offline inside the
+    Banz F1 Engine Rust control-plane workspace (`server/`).
+  - Updated `server/crates/resin-core/src/lib.rs` and supporting modules to
+    integrate with Banz F1 Engine's Gaudi 2 scheduling and HTTP worker paths.
+  - Retained unmodified license notices inside `server/crates/resin-recipe/licenses/`.
+
+The following third-party notices from upstream Resin's NOTICE file apply to
+the vendored crates above and are retained pursuant to Apache License 2.0
+Section 4(d):
+
+--------------------------------------------------------------------------------
+Resin (upstream NOTICE excerpts relevant to crates/resin-{core,http,recipe})
+--------------------------------------------------------------------------------
+
+The native conversation formats in server/crates/resin-recipe follow the
+checkpoint chat templates for thinkingmachines/Inkling-2-Small (revision
+2ad1157016e1aac77b6ff1b770e7c05229403134), Qwen/Qwen3.5,
+RadixArk/Qwen3.8-27B-NVFP4, nvidia/Gemma-4-31B-IT-NVFP4, and
+LiquidAI/LFM2.5-230M.
+The LFM2.5 template notice is retained at
+server/crates/resin-recipe/licenses/lfm2-OpenLicense.txt (Liquid AI LFM Open
+License).
+
+The GPT-OSS tool-schema formatting in
+server/crates/resin-recipe/src/gpt_oss/schema.rs is adapted from OpenAI Harmony:
+
+  Copyright 2025 OpenAI
+  https://github.com/openai/harmony
+
+OpenAI Harmony is licensed under the Apache License, Version 2.0.
+
+The DeepSeek conversation format and tools prompt in server/crates/resin-recipe
+retain portions adapted from encoding/encoding_dsv4.py in DeepSeek-V4-Flash-0731
+and DeepSeek-V4-Pro-0813, Copyright (c) 2023 DeepSeek, MIT License.
+The supported V4.1 format follows encoding/encoding.py in
+DeepSeek-V4.1-Flash-1017, revision 1bae0e1088993b9b82de08f59de5be5a34e42170,
+under the same copyright and MIT License.
+The image preprocessing in server/crates/resin-recipe/src/deepseek/media.rs
+follows inference/image_processor.py from that same V4.1 checkpoint revision,
+under the same copyright and MIT License.
+The MIT notice is retained at
+server/crates/resin-recipe/licenses/deepseek-MIT.txt.
+
+The image/video geometry and normalization in
+server/crates/resin-recipe/src/{gemma,inkling2,qwen}/media.rs follow Hugging Face
+Transformers' model processors:
+
+  Copyright The HuggingFace Team
+  https://github.com/huggingface/transformers
+
+Hugging Face Transformers is licensed under the Apache License, Version 2.0.
+The Inkling2 image patch layout, normalization and transparency compositing
+follow image_processing_inkling2.py at Transformers revision
+3a134bc37f7c22c801b618e289b0255425f22647.
+
+The native GLM-5.3-Flash conversation format and tools instructions in
+server/crates/resin-recipe/src/glm follow chat_template.jinja from
+nvidia/GLM-5.3-Flash-NVFP4, revision
+da920bb0b9f4a06727223a349e55468e38352348, based on zai-org/GLM-5.3-Flash:
+
+  Copyright (c) 2026 Z.AI Co., Ltd
+
+Licensed under the MIT License. The notice is retained at
+server/crates/resin-recipe/licenses/glm-MIT.txt.
+
+GLM image preprocessing in server/crates/resin-recipe/src/glm/media.rs is
+adapted from Hugging Face Transformers, revision
+50e35cc0ca18ec19b80653690de553e6decf74f5,
+src/transformers/models/glm5_next/image_processing_glm5_next.py:
+
+  Copyright 2026 The HuggingFace Team
+  https://github.com/huggingface/transformers/tree/50e35cc0ca18ec19b80653690de553e6decf74f5
+
+Licensed under the Apache License, Version 2.0.
+
+Model weights are not distributed with Banz F1 Engine. Users who download
+model checkpoints are responsible for each checkpoint's separate license terms.
+
+--------------------------------------------------------------------------------
 GaudiRT & FlashInfer-Gaudi Apache-2.0 TPC-C Kernel Attributions (Section 4(b))
 --------------------------------------------------------------------------------
 

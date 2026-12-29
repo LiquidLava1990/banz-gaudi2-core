@@ -772,7 +772,7 @@ public:
     }
 
     // Convenience helper consuming live `DirectRocePortState` and `DirectRoceQpState` directly.
-    // WARNING (Audit P2-9): Captures transient `ps.fifo_pi` and `qs.pi` (`wqe_pi`) at call time.
+    // WARNING (Review 2A P2-9): Captures transient `ps.fifo_pi` and `qs.pi` (`wqe_pi`) at call time.
     // The emitted packets are strictly single-use and MUST NEVER be cached or replayed across calls!
     bool add_from_states(uint32_t local_module,
                          const DirectRocePortState& ps,

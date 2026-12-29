@@ -6,12 +6,13 @@
 // (`glm53_flash`, `minimax_m3`, `deepseek_v4_engram`, `qwen_engram`, `diffusion_gemma`)
 // across TP1/TP2/TP4/TP8 using the 24 compiled TPC-C ELFs, `MmeDescriptorCache`,
 // `BnzwLoader`, `SramArena`, `PagedInt4KvPool`, `FastArShmReducer`, `AbortCoordinator`,
-// and Gaudi 2 Silicon Turbo (#5-#8) primitives — with zero model-specific C++ forks.
+// and Gaudi 2 Silicon Turbo (#5-#8) primitives, with zero model-specific C++ forks.
 
 #pragma once
 
 #include "banz/bnzw_loader.hpp"
 #include "banz/contracts.hpp"
+#include "banz/core/attention/rope_order.hpp"
 #include "banz/fast_ar_shm.hpp"
 #include "banz/mme_cache.hpp"
 #include "banz/scal_packets.hpp"
@@ -41,8 +42,10 @@ inline constexpr uint64_t kSyntheticCpuSramBaseAddr = 0x1000FFFFFD000000ULL;    
 inline constexpr uint32_t kShortlistVocabSize      = 32768u;                              // 32K SRAM LM-head shortlist
 inline constexpr double   kHotReloadMaxSeconds     = 0.5;                                 // <0.5s zero-weight-reload target
 inline constexpr double   kParityMinCosine         = 0.9999;                              // Tier 2 hidden-state parity gate
-inline constexpr size_t   kCanonicalTpcKernelCount = 52u;
+inline constexpr size_t   kCanonicalTpcKernelCount = 72u;
 
+// The largest value of each part of a logits row, its first id, and the first id that is not a number (card_pick.hpp).
+inline constexpr const char* kRowPeakKernel = "banz_dsv4_argmax_part_f32";
 inline constexpr std::array<const char*, kCanonicalTpcKernelCount> kCanonicalTpcKernels = {{
     "apply_vocab_bitmask",
     "argmax_finish_i32",
@@ -67,6 +70,7 @@ inline constexpr std::array<const char*, kCanonicalTpcKernelCount> kCanonicalTpc
     "engram_gate_fuse_bf16",
     "fp4_to_fp8_unpack_sram",         // compiled, gated OFF pending K=256-chunked MME consumer (P1-9)
     "fp8_dequant_bf16",
+    "fp8_fake_quant_b32_bf16",        // model.py act_quant: E4M3 fake quant, block 32, ue8m0 scales (DeepSeek V4.1)
     "gdn_diag_inv16_bf16",
     "gdn_recurrent",
     "glm53_mhc_kda_fused_bf16",       // 5-mode KDA VLM chunk-16, route sort, MLA tr, KV scatter, o_norm (44 KiB VLM)
@@ -79,6 +83,7 @@ inline constexpr std::array<const char*, kCanonicalTpcKernelCount> kCanonicalTpc
     "mhc_ms_post_bf16",               // fixed einsum("tij,tih->tjh") transpose (0 spills)
     "mhc_sinkhorn_f32",
     "mla_dsa_attn_decode_bf16",
+    "mla_dsa_attn_decode_sink_bf16",  // + FP32 attention sink per head as tensor 8 (DeepSeek V4.1)
     "moe_router_topk_bf16",
     "mtp_verify_advance_bf16",
     "per_route_moe_fp8_bf16",         // small_vlm=0 (16 KiB VLM); N-fastest transposed weights
@@ -96,16 +101,152 @@ inline constexpr std::array<const char*, kCanonicalTpcKernelCount> kCanonicalTpc
     "swiglu_bf16",
     "turboquant_fwht_bf16",
     "vocab_seen_bitset_update",
+    // DeepSeek V4.1 1214 (B11 and step 4), exact to model.py; last, so earlier kernels keep their image places.
+    kRowPeakKernel,
+    "banz_dsv4_engram_gate_bf16",
+    "banz_dsv4_hc_mixes_f32",
+    "banz_dsv4_hc_norm_q32_bf16",
+    "banz_dsv4_moe_combine_f32",
+    "banz_dsv4_moe_slots_f32",
+    "banz_dsv4_router_f32",
+    "banz_dsv4_swiglu_q32_bf16",
+    // DeepSeek V4.1 1214 P1: on-chip FP8 expand, sparse top-k dispatch, decode FP4 routed GEMV, exact FP4 expand; appended last.
+    "banz_dsv4_fp8b32_expand_bf16",
+    "banz_dsv4_moe_dispatch_i32",
+    "banz_dsv4_fp4_rgemv_bf16",
+    "banz_dsv4_fp4b32_expand_bf16",
+    // DeepSeek V4.1 1214 C3e: FP4 E2M1 block fake quant (indexer E8M0/32, compressed KV E4M3/16); appended last.
+    "banz_dsv4_fp4_fake_quant_bf16",
+    // DeepSeek V4.1 1214 C3e4: the compressor pool (FP32 softmax over a group, B12's tail rows); appended last.
+    "banz_dsv41_csa_pool_f32",
+    // DeepSeek V4.1 1214 C3e6a: the KV write (window ring rows, compressed rows; B12's view rules); appended last.
+    "banz_dsv41_kv_write_bf16",
+    // DeepSeek V4.1 1214 P9: the indexer (per rank scores, CUDA order threshold and bitmaps, list emit); appended last.
+    "banz_dsv41_idx_score_bf16",
+    "banz_dsv41_idx_select_bf16",
+    "banz_dsv41_idx_emit_i32",
 }};
 
-// Optional/pending TPC-C kernels (all 52 shipped kernels are now canonical).
+// The attention decode kernel and its sink variant (one more input: FP32 sink logits per local head).
+inline constexpr const char* kAttnDecodeKernel     = "mla_dsa_attn_decode_bf16";
+inline constexpr const char* kAttnDecodeSinkKernel        = "mla_dsa_attn_decode_sink_bf16";
+// Preserved BF16 sink attention ELF slot for DSpark MTP BF16 rings when backbone uses FP4 KV pages.
+inline constexpr const char* kAttnDecodeSinkBf16MtpKernel = "mla_dsa_attn_decode_sink_bf16_mtp";
+// The decode kernel with the output gate in the same launch: the normalized output times sigmoid(gate).
+inline constexpr const char* kAttnDecodeGatedKernel = "mla_dsa_attn_decode_gated_bf16";
+// The sink attention's lean decode build (BANZ_DSV41_SINK_LEAN, banz/dsv41_sink_lean.hpp).
+inline constexpr const char* kAttnDecodeSinkLeanKernel = "mla_dsa_attn_decode_sink_lean_bf16";
+inline constexpr const char* kAttnDecodeSinkLeanFp4Kernel = "mla_dsa_attn_decode_sink_lean_fp4";  // over FP4 KV pages
+// The row decoder's own kernels (ModelGraphSpec::step_lowering): attention over 4 bit key and value pages, the write
+// into those pages, and the scale of an FP8 GEMM's FP32 output, one factor a 128 outputs and one a row.
+inline constexpr const char* kRingAttnKernel   = "banz_ring_attn_fp4_bf16";
+inline constexpr const char* kRingWriteKernel  = "banz_ring_kv_write_fp4";
+inline constexpr const char* kBlockScaleKernel = "banz_block_scale_bf16";
+inline constexpr std::array<const char*, 3> kRowDecoderTpcKernels = {{kRingAttnKernel, kRingWriteKernel,
+                                                                      kBlockScaleKernel}};
+// The two of a block drafter (BlockDrafterSpec) beside them: the best 16 of each shard of a head row, and the walk over
+// the pair scores of the joined shards.
+inline constexpr const char* kShardBestKernel = "banz_shard_top16_bf16";
+inline constexpr const char* kPairWalkKernel  = "banz_df2_topk_merge_sel_bf16";
+inline constexpr std::array<const char*, 2> kBlockDrafterTpcKernels = {{kShardBestKernel, kPairWalkKernel}};
+// Rows of BF16 values to FP8 with one FP32 scale a row; mode 0 applies SwiGLU first, mode 2 only quantizes.
+inline constexpr const char* kRowQuantKernel     = "banz_swiglu_f8quant_bf16";
+// The same bytes in two launches with each row cut into chunks over the cores; the graph names it on request
+// (banz/core/step_fusions.hpp, part "quant").
+inline constexpr const char* kRowQuantCutKernel  = "banz_row_quant_cut_bf16";
+// The bytes of kRowQuantKernel's mode 2 (plain rows, whole 128s) by a kernel of its own (part "plain").
+inline constexpr const char* kRowQuantPlainKernel = "banz_row_quant_plain_bf16";
+// The scales of an FP8 gate and up matrix (kBlockScaleKernel), SwiGLU and the FP8 codes of whole rows in one launch, a row
+// a core (part "act"): rows of whole 128s that fit in vector memory.
+inline constexpr const char* kScaledRowQuantKernel = "banz_scaled_swiglu_f8quant_f32";
+constexpr bool scaled_row_quant_takes(uint32_t width) noexcept { return width >= 128u && width % 128u == 0u && width <= 19968u; }
+// The two of a row decoder's attention on the matrix engine (banz/core/decoder/decoder_matrix_attn.hpp): tiles from 4 bit
+// pages and the merge, and the core softmax between them.
+inline constexpr const char* kMatrixTileKernel   = "banz_grouped_mme_tile_fp4_bf16";
+inline constexpr const char* kMatrixLinesKernel  = "banz_grouped_mme_lines_fp4_bf16";  // the same, its merge 16 heads a vector
+inline constexpr const char* kMatrixSoftmaxKernel = "banz_mme_dsa_softmax_bf16";
+// The two of its prompt pieces (banz/core/attention/piece_mme_attn.hpp): key tiles as pairs, weights and sums.
+inline constexpr const char* kPiecePairsKernel   = "banz_grouped_mme_pairs_fp4_bf16";
+inline constexpr const char* kPieceAttnKernel    = "banz_piece_attn_bf16";
+inline constexpr uint32_t    kRowQuantSwiglu     = 0u;
+inline constexpr uint32_t    kRowQuantPlain      = 2u;
+inline constexpr uint32_t    kWeightScaleRows    = 128u;  // outputs one scale of a stored FP8 weight covers
+inline constexpr const char* kPagedKvDtype       = "fp4_e2m1_group32";  // FP4 E2M1 codes, an 8 bit scale a 32 values
+// FP8 E4M3 fake quant of BF16 activations with one ue8m0 scale per 32 values (model.py act_quant).
+inline constexpr const char* kFp8FakeQuantB32Kernel = "fp8_fake_quant_b32_bf16";
+inline constexpr uint32_t    kFp8FakeQuantBlock     = 32u;
+// FP4 E2M1 fake quant of BF16 activations (model.py fp4_act_quant): the compressed KV latent in blocks of 16 with E4M3
+// scales (model.py:761), the indexer's q and keys in blocks of 32 with E8M0 scales (model.py:546, :553).
+inline constexpr const char* kDsv4Fp4FakeQuantKernel = "banz_dsv4_fp4_fake_quant_bf16";
+inline constexpr uint32_t    kDsv4CompressedKvBlock  = 16u;
+// The compressor pool of a kv source layer (model.py Compressor.forward :458-485, compress ratio above 1).
+inline constexpr const char* kDsv41CsaPoolKernel = "banz_dsv41_csa_pool_f32";
+// The KV write of a DeepSeek V4.1 layer (model.py Attention._window_kv :709-719, Attention._compress_kv :762): each
+// row's BF16 values copied bit for bit into its window ring row or, when its group completes, its compressed row.
+inline constexpr const char* kKvRowWriteKernel = "banz_dsv41_kv_write_bf16";
+inline constexpr const char* kDsv41KvWriteKernel = kKvRowWriteKernel;
+// Tokens per compressed KV block (B12 INTERFACE.md section 3): a block holds 128 / ratio compressed rows.
+inline constexpr uint32_t    kDsv41KvBlockTokens = 128u;
+// The indexer (P9 INTERFACE.md section 1): K1 per rank scores, K2 threshold and bitmaps, K3 the list or the
+// candidate blocks, each launch reading only what an earlier launch wrote.
+inline constexpr const char* kDsv41IdxScoreKernel  = "banz_dsv41_idx_score_bf16";
+inline constexpr const char* kDsv41IdxSelectKernel = "banz_dsv41_idx_select_bf16";
+// The key list emit, and its vector form (BANZ_KEY_LIST_SQUEEZE, core/key_search/list_form.hpp).
+inline constexpr const char* kKeyListEmitKernel    = "banz_dsv41_idx_emit_i32";
+inline constexpr const char* kKeyListSqueezeKernel = "banz_key_list_squeeze_i32";
+// RoPE on the last rope_dim values of each head row (forward, or inverse for the attention output).
+inline constexpr const char* kRopeTailKernel = "rope_tail_bf16";
+// The fused launches of a layer with norms before and after each block (banz/core/step_fusions.hpp).
+// The weightless q and k norm with the rope turn over whole head rows of 128, and optionally the K and V ring writes.
+inline constexpr const char* kHeadNormRopeKernel = "banz_head_norm_rope_bf16";
+// A block's post norm, the residual add and the next block's pre norm: rows of whole 128 value tiles, at most 60 of them.
+inline constexpr const char* kNormAddNormKernel = "banz_norm_add_norm_bf16";
+constexpr bool norm_add_norm_takes(uint32_t width) noexcept { return width >= 128u && width % 128u == 0u && width <= 7680u; }
+inline constexpr std::array<const char*, 5> kFusedLaunchTpcKernels = {{kNormAddNormKernel, kHeadNormRopeKernel,
+                                                                       kAttnDecodeGatedKernel, kRowQuantCutKernel,
+                                                                       kRowQuantPlainKernel}};
+// The row decoder's optional launches: a gate or a norm with the row quant behind it (core/decoder/decoder_joins.hpp), and
+// the greedy token of each logits row, by parts of the row and then over the parts (core/decoder/oncard_sample.hpp).
+inline constexpr const char* kFusedGateQuantKernel = "core_fused_sigmoid_mul_row_quant_f8";
+inline constexpr const char* kFusedNormQuantKernel = "core_fused_scale_norm_row_quant_f8";
+inline constexpr const char* kArgmaxPartKernel     = "core_argmax_part_f32";
+inline constexpr const char* kArgmaxFinishKernel   = "core_argmax_finish_i32";
+inline constexpr const char* kPieceWeighLiveBf16Kernel = "core_piece_weigh_live_bf16";
+inline constexpr const char* kFusedPostNormQuantKernel = "core_fused_post_norm_row_quant_f8";
+inline constexpr const char* kPieceWeighLiveFp8Kernel = "core_piece_weigh_live_f8";
+inline constexpr const char* kKvGatherVFp8Kernel = "core_kv_gather_v_fp8";
+inline constexpr const char* kMxfp4UnpackFastF8SwzKernel = "core_mxfp4_unpack_fast_f8_swz";
+inline constexpr const char* kMoeRouteBucketOncardKernel = "core_moe_route_bucket_oncard";
+inline constexpr const char* kSpecTreeVerifyOncardKernel = "core_spec_tree_verify_oncard";
+inline constexpr const char* kFusedQkvRopeKvWriteKernel = "core_fused_qkv_rope_kv_write";
+// Image-only slots: kernels only some models register, by image (register_image): builds of a canonical kernel, the row
+// decoder's and the fused launches'. A folder of kernels without them still loads, and they are uploaded after the
+// canonical kernels (upload_tpc_registry_to_hbm), so those keep their places.
+inline constexpr std::array<const char*, 32> kImageOnlyTpcKernels = {{kAttnDecodeSinkBf16MtpKernel,
+    kAttnDecodeSinkLeanKernel, kAttnDecodeSinkLeanFp4Kernel, kRingAttnKernel, kRingWriteKernel, kBlockScaleKernel,
+    kNormAddNormKernel, kHeadNormRopeKernel, kAttnDecodeGatedKernel, kShardBestKernel, kPairWalkKernel,
+    kRowQuantCutKernel, kMatrixTileKernel, kMatrixSoftmaxKernel, kKeyListSqueezeKernel,
+    kScaledRowQuantKernel, kRowQuantPlainKernel, kMatrixLinesKernel, kPiecePairsKernel, kPieceAttnKernel,
+    kFusedGateQuantKernel, kFusedNormQuantKernel, kArgmaxPartKernel, kArgmaxFinishKernel, kPieceWeighLiveBf16Kernel, kFusedPostNormQuantKernel, kPieceWeighLiveFp8Kernel, kKvGatherVFp8Kernel,
+    kMxfp4UnpackFastF8SwzKernel, kMoeRouteBucketOncardKernel, kSpecTreeVerifyOncardKernel, kFusedQkvRopeKvWriteKernel}};
+
+// Pending TPC-C kernels: a compile may reference them (CompileVerificationReport::pending_optional_kernels, no
+// error); a live step refuses each until its ELF is loaded (StepExecutor::validate_live_readiness). A kernel moves to
+// kCanonicalTpcKernels once its source and argument layout land (test_kernel_binder_ops enforces it). None pending.
 inline constexpr size_t kOptionalTpcKernelCount = 0u;
 inline constexpr std::array<const char*, kOptionalTpcKernelCount> kOptionalTpcKernels = {};
 
-// Returns true iff `name` is one of the 52 shipped Gaudi 2 TPC-C kernels on disk.
+// Returns true iff `name` is the attention decode kernel, its sink variant or its gated build.
+bool is_attention_decode_kernel(const std::string& name) noexcept;
+
+// Returns true iff `name` is one of the shipped Gaudi 2 TPC-C kernels on disk (kCanonicalTpcKernels).
 bool is_canonical_tpc_kernel(const std::string& name) noexcept;
-// Returns true iff `name` is one of the optional/pending TPC-C kernels (gdn_recurrent, sigmoid_mul_bf16).
+// Returns true iff `name` is one of the pending TPC-C kernels (kOptionalTpcKernels).
 bool is_optional_tpc_kernel(const std::string& name) noexcept;
+// Returns true iff `name` is one of the image-only slots (kImageOnlyTpcKernels).
+bool is_image_only_tpc_kernel(const std::string& name) noexcept;
+// The dtype the dense GEMMs of a checkpoint run in, from its spec's quantization text.
+MmeDType select_mme_dtype(const std::string& quant_hint) noexcept;
 // Returns true iff `name` is canonical or optional.
 bool is_known_tpc_kernel(const std::string& name) noexcept;
 
@@ -169,7 +310,7 @@ enum class TurboMode : uint8_t {
     // `total_layers / 2.0`, drives `--auto-tune` sweeps.
     Tier1Synthetic2Layer = 1u,
 
-    // Real layers 0..1 via `BnzwLoader::load_subset_to_hbm` selective slice (~2 GiB)
+    // Real layers 0..1 as a selective slice of the pack (~2 GiB)
     // to verify hidden-state cosine parity (`cos >= 0.9999`) in ~5s.
     Tier2Real2LayerParity = 2u,
 
@@ -187,12 +328,34 @@ struct TurboTuneParams {
     bool     l0cd_streaming_weights      = true;                   // L0 cache bypass on streaming weights/KV
     bool     b2b_exec_with_no_fence      = false; // Gaudi 2 execution requires fenced allocation.
     bool     enable_mme_rmw_residual     = true;                   // MME RMW 0x03F0340Du BF16 ADD fusion
-    bool     enable_edma_sram_ping_pong  = kEdmaPingPongSiliconValidated; // Off until 2-engine EDMA silicon gate passes (Audit A R2)
+    bool     enable_edma_sram_ping_pong  = kEdmaPingPongSiliconValidated; // Off until 2-engine EDMA silicon gate passes (Review A R2)
     bool     enable_split_half_ar        = true;                   // Split-Half MME + FastArShm overlap
     bool     enable_engram_lead_prefetch = true;                   // pdma_tx0 prefetch during L-1
     bool     split_kv_enabled            = false;                  // P0-6: true => emit_unnormalized=1 + attn_online_finalize_bf16
     bool     synthetic_tie_embed_lm_head = true;                   // Tier 1 compact synthetic vocab arena
 };
+
+// The DeepSeek V4.1 DSpark graphs a compile builds (BANZ_DSV41_NEXTN above 0, opt in). Backbone: the model's own
+// layers, exactly as before. The DSpark stages run as layers num_hidden_layers + s (s = 0..2, the reference's
+// Block(n_layers + stage)) of a spec with them appended (window attention, the stages' 128 routed experts top 3):
+//   MtpCommit: the hidden tap rows of committed positions ({rows, 3 x hidden} BF16, step.tap) through the FP8 grid,
+//              main_proj and main_norm (stage 0's), then each stage's window KV (kv_a, kv_norm, RoPE, FP8 grid) written
+//              into its own window ring. No embedding, no head.
+//   MtpDraft:  one draft block of rows (anchor, then noise ids) embedded into the hc copies, the three stages as window
+//              blocks whose mode 3 list holds the window ring rows and every draft row (sparse_topk = window + block),
+//              then the last stage's norm (mtp_final_norm) and the shared head.
+enum class DsparkGraph : uint8_t { Backbone = 0u, MtpCommit, MtpDraft };
+
+// One job of a layer lowered alone, in launch order, for the core's planned jobs (core/chain/planned_job.hpp).
+//   kWhole:          every stage of the layer, exactly as before.
+//   kMoeFront:       the front of an expert layer: router scores, shared gate/up, input quant, expert pick, shared
+//                    SwiGLU, shared down. The routed experts are not in it.
+//   kMoeFrontJoined: the same with one GEMM for the router scores and the shared gate/up (weights side by side).
+enum class LayerJob : uint8_t { kWhole = 0u, kMoeFront, kMoeFrontJoined };
+
+inline constexpr const char* kMoeFrontPickKernel  = "banz_moe_router_topk_fast_bf16";
+inline constexpr const char* kMoeFrontQuantKernel = "banz_decode_slim_swiglu_f8";
+inline constexpr const char* kMoeFrontActKernel   = "swiglu_bf16";
 
 struct CompileOptions {
     TurboMode       mode                = TurboMode::Tier3FullResident;
@@ -202,10 +365,30 @@ struct CompileOptions {
     uint32_t        max_draft_k         = 7u;   // CoW recurrent slots = (1 + K)
     uint32_t        context_len         = 4096u;// Active context tokens for KV/roofline sizing
     uint32_t        max_concurrent_seqs = 8u;   // Concurrent sequences for KV pool sizing
+    // Above 0: the chat memory one card really maps (a shared KV pool plus each slot's own rows), counted in the HBM
+    // estimate instead of max_concurrent_seqs whole rooms of context_len. 0: the whole rooms, exactly as before.
+    uint64_t        kv_card_bytes       = 0ULL;
     uint64_t        sram_base_addr      = 0ULL; // Fail-closed unless set from card query (or for_cpu_dry_run())
     uint64_t        sram_size_bytes     = kSramTotalBytes; // Live `card.sram_size_bytes()` (50,329,600 B default for dry-run)
     uint64_t        hbm_budget_bytes    = kGaudi2UsableHbmBytes;
+    bool            strict_spec         = false; // true: a spec key the parser never reads fails the compile
     TurboTuneParams tune{};
+    // Explicit layers to compile (a parity probe's layer, a runner's own span): ascending, unique, below the model's
+    // layer count. Empty: `mode` picks (select_active_layers).
+    std::vector<uint32_t> layer_ids{};
+    // DeepSeek V4.1 (P9W): the indexer runs on the card (index keys, scores, top-k into the mode 3 lists). Off: no
+    // indexer ops; the host writes every list and a list past the top-k is refused (the V1 path).
+    bool dsv41_indexer_on_card = false;
+    // DeepSeek V4.1 DSpark: which graph to build (DsparkGraph). layer_ids then name stage layers only (empty: all
+    // three); Backbone leaves every compile exactly as before.
+    DsparkGraph dspark_graph = DsparkGraph::Backbone;
+    LayerJob    layer_job    = LayerJob::kWhole;
+    // Launch fusions of a layer with norms around its blocks (banz/core/step_fusions.hpp): "0" off, "1" all, or parts
+    // by name ("norms,heads,gate"). Empty: BANZ_CORE_FUSE_LAUNCHES, off when unset.
+    std::string fuse_launches{};
+    // The caller launches none of the graph's kernels: a backend with its own launches (banz/core/chain_route.hpp) or a
+    // count of a step's launches. Only then may a rope order the graph's kernels do not turn compile.
+    bool plan_only = false;
 
     // Explicit helper for synthetic CPU-only tests (never for live card submission!).
     static CompileOptions for_cpu_dry_run(uint32_t tp = 0u, uint32_t r = 0u) noexcept {
@@ -227,15 +410,50 @@ struct NormSpec {
     double      eps          = 1e-6;
     std::string placement    = "pre";     // pre | pre_and_post
     bool        qk_norm      = false;
-    std::string qk_norm_type = "none";    // none | per_head | per_dim
+    std::string qk_norm_type = "none";    // none | per_head | per_dim | per_head_no_weight
+    double      qk_norm_eps  = 0.0;       // eps of the q and k norm; 0: eps
+    double      post_eps     = 0.0;       // eps of the norms after the mixer and the FFN (pre_and_post); 0: eps
+    // A norm multiplies by (weight + offset): the layer norms and the final norm apart, each 0 or 1 (GemmaRMSNorm: 1).
+    double      weight_offset       = 0.0;
+    double      final_weight_offset = 0.0;
+    std::string embedding_norm      = "none"; // none | rms_no_weight: RMS norm of the token rows before the first layer
+    double      embedding_norm_eps  = 0.0;    // 0: eps
+
+    bool weightless_qk() const noexcept { return qk_norm && qk_norm_type == "per_head_no_weight"; }
+};
+
+// YaRN rope extension (model.py precompute_freqs_cis): on when original_seq_len > 0.
+struct YarnSpec {
+    double   factor           = 1.0;
+    uint32_t original_seq_len = 0u;
+    double   beta_fast        = 32.0;
+    double   beta_slow        = 1.0;
+};
+
+// Rope of one class of attention layers. theta 0 keeps rope.theta; valid is false when the key or its yarn was not
+// an object (the compile refuses it by its key).
+struct RopeLayerSpec {
+    bool     valid = true;
+    double   theta = 0.0;
+    YarnSpec yarn{};
 };
 
 struct RopeSpec {
-    bool   enabled               = true;
-    double theta                 = 10000.0;
-    uint32_t rotary_dim          = 0u;
-    double partial_rotary_factor = 1.0;
-    bool   interleaved           = false;
+    bool          enabled               = true;
+    double        theta                 = 10000.0;
+    uint32_t      rotary_dim            = 0u;
+    double        partial_rotary_factor = 1.0;
+    bool          interleaved           = false;  // value 2i turns with 2i + 1; else i with the value half a turn on
+    bool          order_known           = false;  // the spec holds `interleaved` (core/attention/rope_order.hpp)
+    RopeLayerSpec sparse_layers{};  // sparse attention layers (model.py compressed layers); the others use theta
+    bool          output_inverse        = false;  // rotate the output's rope dims back before its projection
+};
+
+// The rope table that one attention layer's rope_tail launches read.
+struct RopeTableKey {
+    double   theta      = 10000.0;
+    uint32_t rotary_dim = 0u;
+    YarnSpec yarn{};
 };
 
 struct SparseIndexerSpec {
@@ -253,12 +471,24 @@ struct SparseIndexerSpec {
     uint32_t    local_blocks             = 0u;
     uint32_t    init_blocks              = 0u;
     std::string score_type               = "relu_dot";
+    // DeepSeek V4.1 (config.json candidate_*): layers past the candidate source score only the 8-row blocks it keeps.
+    int32_t     candidate_source_layer   = -1;
+    uint32_t    candidate_topk_blocks    = 0u;
+    uint32_t    candidate_block_size     = 0u;
 };
 
 struct BlockDiffusionMaskSpec {
     bool     intra_block_bidirectional = true;
     bool     inter_block_causal        = true;
     uint32_t block_size                = 32u;
+};
+
+// Fake quant of an activation before a GEMM (quantize, then dequantize in place): one scale per `block_size`
+// elements along the last dim. An empty dtype means off.
+struct ActQuantSpec {
+    std::string dtype;            // "fp8_e4m3"
+    uint32_t    block_size = 0u;  // elements per scale
+    std::string scale_fmt;        // "ue8m0" (power-of-two scales) or "fp32"
 };
 
 struct AttentionSpec {
@@ -276,7 +506,17 @@ struct AttentionSpec {
     bool                   attention_output_gate = false;
     std::string            output_gate_type;     // e.g. "sigmoid"
     uint32_t               sliding_window_size   = 0u;
+    uint32_t               o_groups              = 1u;  // grouped low-rank output: wo_a per head group, then wo_b
+    uint32_t               o_lora_rank           = 0u;  // 0: one o_proj from heads x v_head_dim to hidden
+    ActQuantSpec           o_act_quant{};               // fake quant of o before the grouped wo_a
+    bool                   attn_sink             = false; // learned per-head logit in the softmax denominator
+    // K = V = the normed wkv row: kv_lora_rank values with the rope dims inside its tail, no kv_b.
+    bool                   latent_kv             = false;
+    ActQuantSpec           kv_act_quant{};              // fake quant of the latent KV row after its RoPE
     RopeSpec               rope{};
+    // One rope theta a layer, 0 = no rotation (core/attention/layer_position_plan.hpp); empty: the class theta.
+    std::vector<double>    layer_rope_theta;
+    double                 query_scale           = 1.0; // factor on the queries after their norm (in the score scale)
     SparseIndexerSpec      sparse_indexer{};
     BlockDiffusionMaskSpec block_diffusion_mask{};
 };
@@ -315,6 +555,12 @@ struct MoeSpec {
     bool        forbid_extra_weight_copies_r2 = true;
 };
 
+// The width of the shared experts taken as one: shared_intermediate_size, or an expert's own, a shared expert.
+inline uint32_t moe_shared_width(const MoeSpec& moe) noexcept {
+    return (moe.shared_intermediate_size > 0u ? moe.shared_intermediate_size : moe.moe_intermediate_size) *
+           moe.n_shared_experts;
+}
+
 struct FfnSpec {
     uint32_t    dense_intermediate_size = 0u;
     std::string activation              = "swiglu";
@@ -352,6 +598,15 @@ struct LayerScheduleSpec {
     std::vector<uint32_t> attention_layers;
     std::vector<uint32_t> sliding_attention_layers;
     std::vector<uint32_t> sparse_attention_layers;
+    // Sparse layers that own a compressor and its compressed KV cache (DeepSeek V4.1 kv_source_layer_ids); the other
+    // sparse layers read the latest source's cache (model.py Attention._compress_kv).
+    std::vector<uint32_t> kv_source_layers;
+    // Tokens a compressed latent pools, one per layer (DeepSeek V4.1 compress_ratios; 0 on window only layers). A kv
+    // source layer's compressor pools groups of its ratio (1: a plain projection, no pool).
+    std::vector<uint32_t> compress_ratios;
+    // Sparse layers that run the indexer (DeepSeek V4.1 index_source_layers, model.py Attention.is_index_source): each
+    // makes the top-k list its own attention and the next layers up to the next source read.
+    std::vector<uint32_t> index_source_layers;
     std::vector<uint32_t> recurrent_layers;
     std::vector<uint32_t> ffn_dense_layers;
     std::vector<uint32_t> ffn_moe_layers;
@@ -385,6 +640,7 @@ struct ContextRegimesSpec {
 
 struct KvCacheSpec {
     std::string dtype                    = "int4_symmetric_group32";
+    std::string scale_dtype              = "bf16";  // width of a group scale: "bf16" or "fp32"
     uint32_t    block_tokens             = kCanonicalKvBlockTokens;
     bool        tp8_lane_or_ownership    = true;
     bool        host_ram_preempt_by_swap = true;
@@ -398,11 +654,38 @@ struct PrefixCacheSpec {
     bool one_row_per_session_supersede = true;
 };
 
+// decode_loop.speculation.block_drafter: a drafter that fills a block of tokens in one pass. It reads the target's stream
+// after some layers and its raw token rows, keeps keys and values of its own, borrows the target's head, and picks a
+// chain out of the best tokens of each row by pair scores. Its hidden size and vocabulary are the target's.
+struct BlockDrafterSpec {
+    uint32_t              num_layers              = 0u;  // 0: no such drafter
+    uint32_t              num_attention_heads     = 0u;
+    uint32_t              num_key_value_heads     = 0u;
+    uint32_t              head_dim                = 0u;
+    uint32_t              dense_intermediate_size = 0u;
+    double                norm_eps                = 0.0;
+    double                rope_theta              = 0.0;
+    uint32_t              sliding_window_size     = 0u;
+    uint32_t              block_size              = 0u;  // the last real token and the drafts after it
+    int32_t               mask_token_id           = -1;  // what stands in a draft's place
+    std::vector<uint32_t> target_layer_ids;              // the stream after these target layers, joined in this order
+    uint32_t              conv_taps               = 0u;  // rows of the block a convolution reads
+    uint32_t              conv_group              = 0u;  // channels that share one kernel correction
+    uint32_t              selector_rank           = 0u;  // width of the pair scores' tables
+    uint32_t              selector_top_k          = 0u;  // best tokens of a row the pair scores choose from
+
+    bool     enabled() const noexcept { return num_layers > 0u; }
+    uint32_t drafts() const noexcept { return block_size > 0u ? block_size - 1u : 0u; }
+};
+
 struct SpeculationSpec {
     uint32_t                      native_mtp_layers = 0u;
     std::vector<std::string>      supported_drafters;
     uint32_t                      draft_vocab_size  = 0u;
+    uint32_t                      draft_walk_width  = 0u;  // candidates a draft row the walk scores; 0: 64
+                                                           // (core/drafts/walk_width.hpp)
     std::map<std::string, uint32_t> adaptive_k_targets;
+    BlockDrafterSpec              block_drafter{};
 };
 
 struct BlockDiffusionDecodeSpec {
@@ -439,7 +722,14 @@ struct ModelGraphSpec {
     uint32_t             max_position_embeddings = 0u;
     bool                 tie_word_embeddings     = false;
     std::vector<int32_t> eos_token_ids;
+    std::vector<int32_t> think_open_ids, think_close_ids;  // what opens the model's thinking, what closes it
     int32_t              pad_token_id            = 0;
+    double               final_logit_softcap     = 0.0;  // cap x tanh(x / cap) on the final logits; 0: off
+    double               logit_multiplier        = 1.0;  // architecture.final_logit_multiplier: the head's output times
+                                                         // this, before the cap (serve::stamp_final_softcap)
+    // How the step is lowered. "": the fused lowering. "row_decoder": every op in model order with a token a row, one
+    // GEMM a stored attention projection, the head norms, rope and KV ring write of each row as ops of their own.
+    std::string          step_lowering;
 
     // Explicit primitive declarations from `primitives` block
     std::string              prim_norm;
@@ -462,12 +752,24 @@ struct ModelGraphSpec {
     PrefixCacheSpec    prefix_cache{};
     DecodeLoopSpec     decode_loop{};
 
+    // Dotted paths of spec keys the parser never read (an unread block is named once, not its children).
+    std::vector<std::string> unhandled_keys;
+
     bool is_attention_layer(uint32_t layer_id) const noexcept;
     bool is_sliding_layer(uint32_t layer_id) const noexcept;
     bool is_sparse_layer(uint32_t layer_id) const noexcept;
+    bool is_kv_source_layer(uint32_t layer_id) const noexcept;
+    uint32_t compress_ratio(uint32_t layer_id) const noexcept; // layer_schedule.compress_ratios, 0 when absent
+    // DeepSeek V4.1 indexer roles (model.py Indexer, P9 INTERFACE.md section 2), from index_source_layers,
+    // kv_source_layers, compress_ratios and the candidate source; -1 for none.
+    bool    is_index_source_layer(uint32_t layer_id) const noexcept;
+    int32_t kv_source_of(uint32_t layer_id) const noexcept;   // the compressed rows (and index keys) a layer reads
+    int32_t list_source_of(uint32_t layer_id) const noexcept; // the index source whose top-k list a layer attends
+    bool    uses_candidates(uint32_t layer_id) const noexcept; // an index source past the candidate source
     bool is_recurrent_layer(uint32_t layer_id) const noexcept;
     bool is_moe_layer(uint32_t layer_id) const noexcept;
     bool is_engram_layer(uint32_t layer_id) const noexcept;
+    bool row_decoder() const noexcept { return step_lowering == "row_decoder"; }
     bool supports_tp(uint32_t tp) const noexcept;
 
     static bool parse_json(const std::string& json_text,
@@ -477,6 +779,12 @@ struct ModelGraphSpec {
                           ModelGraphSpec& out_spec,
                           std::string* err_msg = nullptr);
 };
+
+// The rope order rule (banz/core/attention/rope_order.hpp) on a spec: every lowering and weight loader asks this one.
+bool rope_order(const ModelGraphSpec& spec, banz::core::RopeOrderPlan& plan, std::string& err);
+
+// Why the core does not take the spec's block drafter: the key and the reason; empty without one or when it does.
+std::string block_drafter_refusal(const ModelGraphSpec& spec);
 
 // ============================================================================
 // Typed Hardware Ops (`LayerOpNode`) & Compiled Per-Layer Plan (`LayerPlan`)
@@ -494,6 +802,11 @@ enum class LayerOpKind : uint8_t {
     OpCollective,
     OpEdmaPrefetch,
     OpSampleOrUnmask,
+    OpRope,      // RoPE of one attention tensor's head rows (OpRopePayload)
+    OpActQuant,  // FP8 block fake quant of one activation (OpActQuantPayload)
+    OpCompressor, // the compressor pool of a kv source layer (OpCompressorPayload)
+    OpKvWrite,    // a KV cache write of the layer's rows (OpKvWritePayload)
+    OpIndexer,    // one DeepSeek V4.1 indexer launch: scores, select or emit (OpIndexerPayload)
 };
 
 const char* layer_op_kind_name(LayerOpKind kind) noexcept;
@@ -538,6 +851,11 @@ struct OpNormPayload {
     bool        gemma_plus_one     = false;
     bool        is_qk_norm         = false;
     bool        is_post_norm       = false;
+    uint32_t    rows_per_token     = 1u;    // norm rows a token (the head rows of a weightless q and k norm)
+    bool        no_weight          = false; // the launch's gamma is a vector of ones; no tensor is asked for
+    int32_t     post_norm_layer    = -1;    // kNormAddNormKernel: the layer whose post norm runs first, -1: none
+    float       post_eps           = 0.0f;  // that post norm's eps
+    bool        post_plus_one      = false; // and its weight offset
 };
 
 struct OpMmeGemmPayload {
@@ -570,8 +888,13 @@ struct OpAttentionPayload {
     bool                     is_mla               = false;
     bool                     has_rope             = false;
     bool                     has_sparse_indexer   = false;
+    // DeepSeek V4.1: the sparse list is the window ring then the model's own indexer top-k (an op chain of its own),
+    // so the chain runs no indexer or top-k kernel and sparse_topk counts the ring too; a window layer (no indexer)
+    // lists its ring alone, in DSA mode 3 as well.
+    bool                     list_from_model      = false;
     bool                     has_output_gate      = false;
     std::string              output_gate_type;    // e.g. "sigmoid"
+    bool                     merge                = false; // the pass that joins the splits of a kRingAttnKernel pass
     bool                     use_int4_kv          = true;
     bool                     emit_unnormalized    = false; // P0-6: 1 iff split-KV/CP requires attn_online_finalize_bf16
     bool                     tp8_lane_or_enforced = false;
@@ -581,7 +904,81 @@ struct OpAttentionPayload {
     uint32_t                 sliding_window       = 0u;
     uint32_t                 block_diffusion_size = 0u;
     uint32_t                 sparse_topk          = 0u;
+    bool                     has_attn_sink        = false; // decode with the sink variant (FP32 sink per local head)
+    bool                     latent_kv            = false; // K = V = one latent row per token (no kv_b)
+    uint32_t                 kv_row_elems         = 0u;    // KV cache values one token stores per layer on this rank
+    RopeTableKey             rope_table{};                 // the rope table of this layer's class
     std::vector<std::string> kernels;
+    // list_from_model: the list's window ring entries (model.py window_size), read from the ring itself under the
+    // sink kernel's read split (P8). Not sliding_window, which caps the KV a launch reads at the window.
+    uint32_t                 list_window          = 0u;
+    float                    query_scale          = 1.0f; // AttentionSpec::query_scale, a factor of the score scale
+    float                    head_norm_eps        = 0.0f; // kHeadNormRopeKernel in the chain: the q and k norm's eps
+};
+
+// RoPE of one tensor's head rows on their last rope_dim values (model.py apply_rotary_emb): the latent KV row before
+// the cache write, or the attention output rotated back (inverse) before its projection. One node per tensor, so the
+// binder's (node, kernel) identity names the tensor.
+struct OpRopePayload {
+    std::string  kernel_name = kRopeTailKernel;
+    uint32_t     heads_local = 0u;  // head rows per token on this rank
+    uint32_t     head_dim    = 0u;
+    uint32_t     rope_dim    = 0u;  // rotated values at the end of each head row
+    bool         inverse     = false;
+    RopeTableKey table{};           // the layer's table (window or sparse class)
+};
+
+// FP8 E4M3 block fake quant in place (quantize, then dequantize with one power-of-two scale per block along each
+// row): model.py act_quant(x, block, "ue8m0", inplace=True). Also the row decoder's passes around an FP8 GEMM:
+// kRowQuantKernel (`mode` its mode) before it, kBlockScaleKernel (block kWeightScaleRows) after it.
+struct OpActQuantPayload {
+    std::string kernel_name    = kFp8FakeQuantB32Kernel;
+    uint32_t    width          = 0u;  // values per row; blocks run along it
+    uint32_t    rows_per_token = 1u;  // rows per token on this rank (o: its local head groups)
+    uint32_t    block          = 0u;
+    uint32_t    mode           = 0u;     // kRowQuantKernel's mode
+    bool        fp32_out       = false;  // kBlockScaleKernel: FP32 results, else BF16
+    bool        peaks          = false;  // kRowQuantCutKernel (`block` columns a chunk): the pass before the codes
+};
+
+// The compressor pool of a DeepSeek V4.1 kv source layer (model.py Compressor.forward :458-485, ratio above 1): every
+// row writes its kv and score rows into its chat slot's tail; a row whose group completes ((p + 1) % ratio == 0)
+// also pools the group's `ratio` FP32 rows by the softmax of their scores into one BF16 latent row.
+struct OpCompressorPayload {
+    std::string kernel_name = kDsv41CsaPoolKernel;
+    uint32_t    width       = 0u; // latent values per row
+    uint32_t    ratio       = 0u; // tokens per group, 2 to 8
+};
+
+// The KV write of a DeepSeek V4.1 layer (banz_dsv41_kv_write_bf16, B12 INTERFACE.md section 3). Mode 0: each row's kv
+// into its chat slot's window ring at row p % ring (the provider's ring holds at least `window` rows). Mode 1: a row
+// whose group completes ((p + 1) % ratio == 0) into compressed row p / ratio through its block table, blocks of
+// kDsv41KvBlockTokens tokens (128 / ratio rows each).
+struct OpKvWritePayload {
+    std::string kernel_name = kDsv41KvWriteKernel;
+    uint32_t    width       = 0u; // values per row
+    uint32_t    mode        = 0u; // 0 the window ring, 1 the compressed rows
+    uint32_t    ratio       = 1u; // mode 1: tokens per compressed row (1, 2, 4 or 8); mode 0 ignores it
+    uint32_t    window      = 0u; // mode 0: the attention window, the fewest ring rows a provider may give
+};
+
+// One DeepSeek V4.1 indexer launch (P9 INTERFACE.md section 1, model.py Indexer.forward :543-581): K1 scores a row's
+// reachable compressed rows (index keys of its kv source; past the candidate source only the kept 8-row blocks) in
+// `slots` slots, K2 finds the CUDA order top-k threshold and writes bitmaps, K3 emits the picks in position order:
+// mode 0 the mode 3 list's entries from `entry0` (+ voff), mode 1 the candidate blocks.
+struct OpIndexerPayload {
+    std::string kernel_name;
+    uint32_t    heads_local = 0u;   // K1: index heads on this rank
+    uint32_t    head_dim    = 0u;   // K1: 128
+    uint32_t    ratio       = 1u;   // the kv source's compress ratio
+    uint32_t    slots       = 0u;   // S: score slots a row (a multiple of 128) at the compiled context
+    uint32_t    mode        = 0u;   // K2, K3: 0 the top-k list, 1 the candidate blocks
+    uint32_t    topk        = 0u;   // K2: 512 (mode 0) or the candidate blocks kept (mode 1)
+    uint32_t    use_cand    = 0u;   // 1 past the candidate source
+    uint32_t    cand        = 0u;   // MC: candidate blocks a row
+    uint32_t    entry0      = 0u;   // K3 mode 0: the first list entry it writes (the window ring's entries)
+    uint32_t    voff        = 0u;   // K3 mode 0: added to each compressed row (model.py kv.size(1), the ring)
+    float       w_scale     = 0.0f; // K1: softmax_scale * n_heads^-0.5
 };
 
 struct OpMoeDispatchPayload {
@@ -602,6 +999,8 @@ struct OpMoeDispatchPayload {
     bool             l0cd_weights                   = true;
     MmeShapeKey      gate_up_shape{};
     MmeShapeKey      down_shape{};
+    uint32_t         ep_rank                        = 0u; // this rank in the expert parallel group (DeepSeek V4.1)
+    bool             dense_local_rows               = false; // DeepSeek V4.1: one row per (token, local expert)
 };
 
 struct OpEngramPayload {
@@ -663,7 +1062,12 @@ using LayerOpPayload = std::variant<
     OpMhcResidualPayload,
     OpCollectivePayload,
     OpEdmaPrefetchPayload,
-    OpSampleOrUnmaskPayload
+    OpSampleOrUnmaskPayload,
+    OpRopePayload,      // appended: earlier payload indexes stay stable
+    OpActQuantPayload,
+    OpCompressorPayload,
+    OpKvWritePayload,
+    OpIndexerPayload
 >;
 
 struct LayerOpNode {
@@ -715,6 +1119,10 @@ struct HbmBudgetBreakdown {
     bool     fits_in_hbm           = false;
 };
 
+// True when the estimate `hbm` still fits its budget with `mapped_kv_bytes`, the chat memory a card really took, in
+// place of the KV bytes it counted; false with `err` naming both.
+bool kv_mapped_fits(const HbmBudgetBreakdown& hbm, uint64_t mapped_kv_bytes, std::string* err);
+
 struct SramBudgetBreakdown {
     uint64_t total_sram_bytes            = kSramTotalBytes;
     uint64_t reserved_bottom_bytes       = kSramReservedBottom;
@@ -738,6 +1146,7 @@ struct CompileVerificationReport {
     bool                     kv_block_128_ok        = true;
     bool                     engram_lead_schedule_ok = true;
     bool                     diffusion_unmask_ok    = true;
+    std::vector<std::string> unhandled_spec_keys; // copied from ModelGraphSpec::unhandled_keys
     std::vector<std::string> errors;
 };
 
@@ -849,7 +1258,7 @@ public:
     uint32_t                      total_op_count() const noexcept;
     uint32_t                      collective_op_count() const noexcept;
 
-    // Returns tensor name prefixes for `BnzwLoader::load_subset_to_hbm(...)` in Tier 2
+    // Returns the tensor name prefixes of the Tier 2 slice
     // (loads ONLY layers 0..1 + embed/norm/lm_head).
     std::vector<std::string> bnzw_selective_prefixes() const;
 
@@ -864,6 +1273,12 @@ public:
     std::string format_summary() const;
 
 private:
+    class Compiler; // compile state and per-stage functions of `compile`, defined in layer_graph.cpp
+
+    // `compile` of a spec as given (the DSpark graphs pass their stage spec).
+    static bool compile_spec(const ModelGraphSpec& spec, const CompileOptions& opts, LayerGraph& out_graph,
+                             CompileVerificationReport* out_report);
+
     bool                          compiled_       = false;
     ModelGraphSpec                spec_{};
     CompileOptions                opts_{};

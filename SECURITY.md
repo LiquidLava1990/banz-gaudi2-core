@@ -15,13 +15,13 @@ Please **do not** report security vulnerabilities through public GitHub issues.
 
 Instead, report vulnerabilities privately through one of the following channels:
 
-1. **GitHub Security Advisories** (preferred): open a private security advisory under the repository's **Security -> Advisories -> Report a vulnerability** tab (`https://github.com/LiquidLava1990/banz-gaudi-compiler/security/advisories/new`).
+1. **GitHub Security Advisories** (preferred): open a private security advisory under the repository's **Security -> Advisories -> Report a vulnerability** tab (`https://github.com/LiquidLava1990/banz-f1-engine/security/advisories/new`).
 2. **Direct Maintainer Contact**: contact `@LiquidLava1990` via GitHub with `[SECURITY]` in the subject line.
 
 Please include:
-- A clear description of the vulnerability and affected component (e.g., MME descriptor compiler, Direct-SCAL command builder, TPC-C kernel codegen, or RoCEv2 collective transport).
+- A clear description of the vulnerability and affected component (e.g., HTTP/SSE API server, prefix router, weight packer, model runner, or runtime engine).
 - Minimal reproduction steps or proof-of-concept inputs.
-- Potential impact (memory corruption, PMMU fault, out-of-bounds DMA, privilege escalation, or arbitrary code execution).
+- Potential impact (authentication/route bypass, prompt/prefix cross-tenant leakage, memory corruption, DoS, or arbitrary code execution).
 
 ## Triage and Disclosure Timeline
 
