@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to `banz-gaudi-compiler` are documented in this file.
+All notable changes to `banz-gaudi2-core` *(formerly `banz-gaudi-compiler`)* are documented in this file.
 
 ## [v2.0.0] - Common Core, Unified Decoder, `985`-Switch Registry & Clean Code v12 Hardening
 
@@ -15,4 +15,4 @@ All notable changes to `banz-gaudi-compiler` are documented in this file.
 - Refused repeated `RankDriver::compile()` on an already-compiled driver instance (`addons/dsv41/src/dsv41_driver.cpp`).
 - Regenerated `engine/src/kernel_arg_layouts.inc` (`test_kernel_binders`).
 - Updated `tests/test_suffix_index_models.py` for shared `read_spec_switches()` delegation.
-- Scrubbed private paths, IPs, internal scratch notes, and assistant references; passed Clean Code v12 (`0` blockers, `0` required findings).
+- Scrubbed private paths, IPs, internal scratch notes, and assistant references; fixed all `13` Python subprocess timeout/stdin Clean Code v12 findings (`0` remaining; pre-existing legacy function-size/complexity items deferred).

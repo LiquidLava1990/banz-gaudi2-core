@@ -1,6 +1,6 @@
-# Banz Gaudi Compiler Architecture
+# Banz Gaudi 2 Core Architecture
 
-`banz-gaudi-compiler` provides the standalone bare-metal compiler, Common Core headers, TPC-C/MME kernels, ARC tooling, and offline unit tests powering **[banz-f1-engine](https://github.com/LiquidLava1990/banz-f1-engine)**.
+`banz-gaudi2-core` *(formerly `banz-gaudi-compiler`)* provides the standalone bare-metal Common Core, graph compiler, TPC-C/MME kernels, ARC tooling, and offline unit tests powering **[banz-gaudi2-engine](https://github.com/LiquidLava1990/banz-gaudi2-engine)** *(formerly `banz-f1-engine`)*.
 
 ## Layers
 

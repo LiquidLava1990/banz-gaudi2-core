@@ -1,15 +1,15 @@
-# Banz Gaudi Compiler
+# Banz Gaudi 2 Core
 
-[![CI](https://github.com/LiquidLava1990/banz-gaudi-compiler/actions/workflows/ci.yml/badge.svg)](https://github.com/LiquidLava1990/banz-gaudi-compiler/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/LiquidLava1990/banz-gaudi-compiler?display_name=tag)](https://github.com/LiquidLava1990/banz-gaudi-compiler/releases/tag/v2.0.0)
+[![CI](https://github.com/LiquidLava1990/banz-gaudi2-core/actions/workflows/ci.yml/badge.svg)](https://github.com/LiquidLava1990/banz-gaudi2-core/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/LiquidLava1990/banz-gaudi2-core?display_name=tag)](https://github.com/LiquidLava1990/banz-gaudi2-core/releases/tag/v2.0.0)
 [![License: AGPL-3.0 + Commercial](https://img.shields.io/badge/License-AGPL--3.0%20%2B%20Commercial-blue.svg)](./COMMERCIAL_LICENSE.md)
 [![Hardware: Intel Gaudi 2](https://img.shields.io/badge/Hardware-Intel%20Gaudi%202-0071C5.svg)](#verified-silicon-highlights)
 
 **Bare-metal graph compiler, unified Common Core (`engine/include/banz/core/`), native 182-dword MME descriptor codegen, LUT-free Gaudi 2 TPC-C kernels, `PreparedChain v2` (`24-SOB SM1`), ARC tooling, and direct RoCEv2 collectives for Intel Gaudi 2.**
 
-`banz-gaudi-compiler` compiles and dispatches neural-network execution graphs directly onto Intel Gaudi 2 hardware engines (4 MME cores, 24 TPC cores, 5 compute EDMA engines, and 21 internal 100 Gbps RoCEv2 NICs) over user-space `libscal.so` queues with **zero PyTorch and zero SynapseAI `synLaunch`**.
+`banz-gaudi2-core` *(formerly `banz-gaudi-compiler`)* compiles and dispatches neural-network execution graphs directly onto Intel Gaudi 2 hardware engines (4 MME cores, 24 TPC cores, 5 compute EDMA engines, and 21 internal 100 Gbps RoCEv2 NICs) over user-space `libscal.so` queues with **zero PyTorch and zero SynapseAI `synLaunch`**.
 
-> Looking for the complete end-to-end LLM + Vision serving stack (Rust OpenAI/Anthropic HTTP/SSE server, sticky DP4 router, `64 GiB` host KV offload, portable live launch configs, and `real-work-llm-bench` results)? See **[banz-f1-engine](https://github.com/LiquidLava1990/banz-f1-engine)**.
+> Looking for the complete end-to-end LLM + Vision serving stack (Rust OpenAI/Anthropic HTTP/SSE server, sticky DP4 router, `64 GiB` host KV offload, portable live launch configs, and `real-work-llm-bench` results)? See **[banz-gaudi2-engine](https://github.com/LiquidLava1990/banz-gaudi2-engine)** *(formerly `banz-f1-engine`)*.
 
 ## Verified Silicon Highlights (Wave 48, `0/8` Uncorrected ECC)
 
@@ -24,13 +24,15 @@
 ## Build & Verify (CPU-Only, No Gaudi Hardware Required)
 
 ```bash
+sudo apt-get install -y cmake ninja-build g++ python3 python3-pytest python3-numpy python3-regex python3-jinja2
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j 8
-ctest --test-dir build --output-on-failure -E "^test_weight_upload$"
+ctest --test-dir build --output-on-failure -E "^(test_weight_upload|core_engine_dry_.*|dirty_state_sim_.*|lever_register_check)$"
 python3 tools/check_model_names.py
-python3 tools/lever_register.py check
 python3 tools/banz_codegen_tpc.py --self-test
 ```
+
+*(Full `985`-switch validation via `tools/lever_register.py check` runs in [banz-gaudi2-engine](https://github.com/LiquidLava1990/banz-gaudi2-engine), which includes `server/`, `deploy/`, and `scripts/`.)*
 
 ## Key Directories
 
