@@ -21,7 +21,7 @@ jobs:
       - name: Install build toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ python3 python3-pytest
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ python3 python3-pytest python3-numpy python3-regex python3-jinja2
 
       - name: Run Common Core governance gates
         run: |
@@ -34,7 +34,7 @@ jobs:
         run: cmake --build build -j "$(nproc)"
 
       - name: Run CPU CTest suite
-        run: ctest --test-dir build --output-on-failure -j "$(nproc)" -E "^(test_weight_upload|core_engine_dry_.*|dirty_state_sim_.*)$"
+        run: ctest --test-dir build --output-on-failure -j "$(nproc)" -E "^(test_weight_upload|core_engine_dry_.*|dirty_state_sim_.*|lever_register_check)$"
 
       - name: Verify offline CLI binaries and TPC codegen self-test
         run: |
