@@ -2,6 +2,22 @@
 
 All notable changes to `banz-gaudi2-core` *(formerly `banz-gaudi-compiler`)* are documented in this file.
 
+## [v2.2.0] - Wave-5 `DSpine2` Hardware Shuffle Fix, Bit-Exact FP4 KV + `MME_IDX=1`, Fused Router Tail Pruning & Portable CI Fixes
+
+### Added
+- **`L18a` (`cmake/ds53_l18a.cmake`):** Audited `389/389` `DSpine2` MME descriptors and `56/56` barriers (`0` faults) with direct-step layer tap guard.
+- **`L18b` (`kernels/tpc/banz_dsv41_dspine2_b8_common.h`):** Fixed Gaudi 2 `v_f32_shuffle_b` lane-duplication bug inside `sum_quarter()` (`6,474/16,400 -> 0` wrong head marks); live `mean_accept` jumped `0.142 -> 2.948` (`BANZ_CORE_DSPINE2=0` default; `15.0 ms` drafter latency).
+- **`L19` (`engine/include/banz/core/session/bucket_plans.hpp`, `tools/banz_dsv41_session.hpp`):** Enabled chunked prefill and Vision (`embed`, `4/4 PASS`) under `DSpine2` and pinned check-bucket chains in `hbm_slab`.
+- **`L20` (`engine/include/banz/core/key_search/mme_idx.hpp`, `mme_indexer.hpp`):** Added bit-exact `BANZ_DSV41_MME_IDX=1` scoring over 4-bit KV pages (`BANZ_DSV41_KV_QUANT=1`, `8/8` exact, Vision `4/4`, `+3.53 GiB/card` free HBM; opt-in off by default due to per-tile unpack cost).
+- **`L21` (`kernels/src/banz_dsv4_router_f32.c`, `banz_route_rows4_prune_f32.o`):** Fused trailing-expert pruning into the router launch (`0` extra launches, `4K 4c 245.1 / 8c 385.7 tok/s`, `+19.7%` 4c vs unfused; opt-in off by default, `4/8` parity).
+
+### Fixed
+- Guarded optional `BANZ_DSPINE2_PACK_DIR` CTests in `cmake/ds52_{l08,l11,l13}.cmake` for clean CPU CI without local packs.
+- Registered `banz_dsv4_router_prune_f32.c` in `tools/banz_forge.py` and regenerated `engine/src/kernel_arg_layouts.inc` (`test_kernel_binders`).
+- Stripped `server/src/` entries from standalone `guards/model_name_exceptions.txt` (`check_model_names.py`: `0 problem(s)`).
+
+---
+
 ## [v2.1.0] - `ds52` ECB Template Patching, `hbm_shared` Hot-Decode LRU, Flat Decode Chain & Opt-In Model Levers
 
 ### Added
