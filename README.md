@@ -1,7 +1,7 @@
 # Banz Gaudi 2 Core
 
 [![CI](https://github.com/LiquidLava1990/banz-gaudi2-core/actions/workflows/ci.yml/badge.svg)](https://github.com/LiquidLava1990/banz-gaudi2-core/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/LiquidLava1990/banz-gaudi2-core?display_name=tag)](https://github.com/LiquidLava1990/banz-gaudi2-core/releases/tag/v2.2.0)
+[![Release](https://img.shields.io/github/v/release/LiquidLava1990/banz-gaudi2-core?display_name=tag)](https://github.com/LiquidLava1990/banz-gaudi2-core/releases/tag/v2.2.1)
 [![License: AGPL-3.0 + Commercial](https://img.shields.io/badge/License-AGPL--3.0%20%2B%20Commercial-blue.svg)](./COMMERCIAL_LICENSE.md)
 [![Hardware: Intel Gaudi 2](https://img.shields.io/badge/Hardware-Intel%20Gaudi%202-0071C5.svg)](#verified-silicon-highlights)
 

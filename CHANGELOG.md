@@ -2,6 +2,18 @@
 
 All notable changes to `banz-gaudi2-core` *(formerly `banz-gaudi-compiler`)* are documented in this file.
 
+## [v2.2.1] - Production Concurrency Hardening, Host ECB Arena Reuse, Oversized Chain Splitting & Laid-Out Vision Splice
+
+### Fixed
+- **Host ECB Arena Reuse & Partial-Staging Leak Fixes (`host_ecb_arena.hpp`, `chain_stage.hpp`, `step_list_run.hpp`, `chain_engine.hpp`, `patched_chain.hpp`, `sum_chain_stage.hpp`):** Added a sorted coalescing free list and `max_bytes()` tracking in `HostEcbArena`, and released partial host images on staging rollback so sustained shape churn cannot leak or exhaust the arena.
+- **Oversized Chain Auto-Splitting & Proactive Headroom (`decoder_chain.cpp`, `decoder_rank.cpp`, `banz_decoder_card.hpp`):** Automatically halves `launches_per_chain` when a step exceeds the 64 MiB ECB cap, switches `kChainSlabBytes` to 16 MiB, adds a proactive 78% soft watermark trim on single-card DP ranks, and synchronizes TP >= 2 eviction/retry decisions with `all_agree`.
+- **CardRoom HBM Reclamation & Compact ECB Patching (`card_room.hpp`, `compact_ecb_patch.hpp`, `launch_keep.hpp`, `batch_loop.hpp`):** Added `CardRoom::give_back`, slot-affinity `prefix_reuse_on`, and hardened fast-path launch retention under mixed concurrency.
+- **Concurrent Vision Splicing on Greedy Pick & Laid-Out Mixed Steps (`decoder_crew.hpp`/`.cpp`, `decoder_rank.hpp`/`.cpp`, `banz_mg_vision_hook.hpp`, `banz_decoder_serve.cpp`):** Added `DecoderCrew::step_picked_watched` and `StepWatch::stream_rows`, passed `run.rows` (`laid_rows`) into the splice hook, fired pre-layer-0 splicing immediately before layer 0 `pre_mixer_norm`, composed `add_taps` with existing `sync_after`, and removed unused `stream_maker`.
+- **CI Portability (`tests/test_core_stage_store.cpp`):** Guarded `<immintrin.h>` and AVX-512 streaming stores for non-AVX-512 CI runners with a `std::memcpy` fallback.
+
+### Tests
+- Added `watched_stream_rows_laid_out` in `engine/tests/test_core_decoder.cpp` verifying shifted `laid_rows` indexing, pre-layer-0 splice timing, and zero cross-slot bleed (`test_core_decoder` 217/217, `test_core_decoder_serve` 117/117, `test_core_chain_stage` 334/334, `test_core_step_list_run` 70/70, `test_core_sum_chain_stage` 3619/3619, `test_core_chain_engine` 36883/36883, `test_core_stage_store` 83/83).
+
 ## [v2.2.0] - Wave-5 `DSpine2` Hardware Shuffle Fix, Bit-Exact FP4 KV + `MME_IDX=1`, Fused Router Tail Pruning & Portable CI Fixes
 
 ### Added
