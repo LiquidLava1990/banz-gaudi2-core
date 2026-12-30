@@ -298,17 +298,3 @@ kernels/src/rope_tail_bf16.c 2
 kernels/src/sigmoid_mul_bf16.c 4
 kernels/src/swiglu_bf16.c 3
 kernels/src/vocab_seen_bitset_update.c 1
-server/src/concurrency_turbo.rs 95
-server/src/continue_chat_tests.rs 2
-server/src/curve_k.rs 59
-server/src/engram_prefetch.rs 21
-server/src/host_kv_offload.rs 18
-server/src/http_server.rs 537
-server/src/lib.rs 12
-server/src/main.rs 15
-server/src/model_registry.rs 121
-server/src/nanoflow_scheduler.rs 1
-server/src/prompt_lookup.rs 3
-server/src/runner_bridge.rs 87
-server/src/speed_levers.rs 75
-server/src/vocab_bitmask.rs 9
