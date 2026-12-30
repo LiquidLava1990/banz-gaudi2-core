@@ -1,7 +1,7 @@
 # Banz Gaudi 2 Core
 
 [![CI](https://github.com/LiquidLava1990/banz-gaudi2-core/actions/workflows/ci.yml/badge.svg)](https://github.com/LiquidLava1990/banz-gaudi2-core/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/LiquidLava1990/banz-gaudi2-core?display_name=tag)](https://github.com/LiquidLava1990/banz-gaudi2-core/releases/tag/v2.0.0)
+[![Release](https://img.shields.io/github/v/release/LiquidLava1990/banz-gaudi2-core?display_name=tag)](https://github.com/LiquidLava1990/banz-gaudi2-core/releases/tag/v2.1.0)
 [![License: AGPL-3.0 + Commercial](https://img.shields.io/badge/License-AGPL--3.0%20%2B%20Commercial-blue.svg)](./COMMERCIAL_LICENSE.md)
 [![Hardware: Intel Gaudi 2](https://img.shields.io/badge/Hardware-Intel%20Gaudi%202-0071C5.svg)](#verified-silicon-highlights)
 
@@ -11,10 +11,10 @@
 
 > Looking for the complete end-to-end LLM + Vision serving stack (Rust OpenAI/Anthropic HTTP/SSE server, sticky DP4 router, `64 GiB` host KV offload, portable live launch configs, and `real-work-llm-bench` results)? See **[banz-gaudi2-engine](https://github.com/LiquidLava1990/banz-gaudi2-engine)** *(formerly `banz-f1-engine`)*.
 
-## Verified Silicon Highlights (Wave 48, `0/8` Uncorrected ECC)
+## Verified Silicon Highlights (`ds52` & Wave 48, `0/8` Uncorrected ECC)
 
-- **Common Core governance:** `985/985` switches registered (`330` lever keys), `0` model-name violations across `312` core files.
-- **DeepSeek-V4.1-Flash-1214 TP4 (`ds51`, `262K` ctx, Vision `4/4 PASS`):** `147.5 tok/s` (`4K 1c`, `189.9` slow-lane, `0.62s` TTFT), `368.9 tok/s` (`4K 8c`), `70.0 tok/s` (`40K 1c`) on `real-work-llm-bench`.
+- **Common Core governance:** `994` switches read (`985` registered + `9` announced `ds52` switches, `330` lever keys), `0` model-name violations across `313` core files.
+- **DeepSeek-V4.1-Flash-1214 TP4 (`ds52`, `262K` ctx, `8/8` exact parity, Vision `4/4 PASS`):** `159.3 tok/s` (`4K 1c`, `+8.0%`), `235.6 tok/s` (`4K 4c`, `+16.5%`), `373.3 tok/s` (`4K 8c`), `459.7 tok/s` (`4K 12c`), `525.9 tok/s` (`4K 16c`), `71.8 tok/s` (`40K 1c`), `130.5 tok/s` (`40K 2c`, `+10.5%`), with in-place ECB template patching (`6.1-14.2 us` vs `793-868 us`) and flat decode chain (`25 -> 4` doorbells at `b=6`).
 - **Muse-Glimmer-1.5-30B DP4 (`G4`, `262K` ctx, Vision `5/5 PASS`):** `853.3 tok/s` (`4K 16c`), `715.3 tok/s` (`4K 8c`), `525.0 tok/s` (`14K 8c`); single-card `G4` lifted `40K 1c` `+22.8%` (`49.1 tok/s`) and cut `4K 4c` mid TTFT `-42.9%` (`2.54s`).
 - **Qwen4-35B-A3B (`524K` ctx, Vision PASS):** `357.3 / 305.9 / 256.5 tok/s` live fused spec (`1,342.8 tok/s` bare `B=32`).
 - **GLM-5.3-Flash TP4 (`256K` ctx):** `237.8 / 204.0 tok/s` DFlash2 solo, `796.1 tok/s` bare `B=32`.
