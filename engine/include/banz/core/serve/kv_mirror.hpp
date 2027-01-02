@@ -136,7 +136,9 @@ public:
     }
 
     void laddered(uint32_t slot, uint32_t floor) override {
-        if (live(slot) && !pool_.note_ladder(slot, floor)) note(Diff::kRows, Event::kAdmit, slot, 0u, floor);
+        if (!live(slot)) return;
+        const bool tail = pool_.extent(slot).device_len > 0u;
+        if (!(tail ? pool_.note_tail_ladder(slot, floor) : pool_.note_ladder(slot, floor))) note(Diff::kRows, Event::kAdmit, slot, 0u, floor);
     }
 
     void window(uint32_t slot, uint32_t at, bool serve_saves) override {

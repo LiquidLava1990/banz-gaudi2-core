@@ -215,7 +215,11 @@ bool fast_walk_usable() noexcept {
 
 uint32_t fast_select(const float* row, uint32_t n, uint32_t k, bool reject_inf, TopCand* out,
                      std::vector<TopCand>& scratch) {
-    if (!fast_walk_usable()) return plain_select(row, n, k, reject_inf, out, scratch);
+    if (!fast_walk_usable()) {
+        const uint32_t m = plain_select(row, n, k, reject_inf, out, scratch);
+        std::sort(out, out + m, [](const TopCand& a, const TopCand& b) noexcept { return a.id < b.id; });
+        return m;
+    }
     if (row == nullptr || out == nullptr || n == 0u || k == 0u) return 0u;
     thread_local std::vector<float>   tops, vals;
     thread_local std::vector<int32_t> ids;
@@ -253,7 +257,9 @@ bool fast_walk_usable() noexcept { return false; }
 
 uint32_t fast_select(const float* row, uint32_t n, uint32_t k, bool reject_inf, TopCand* out,
                      std::vector<TopCand>& scratch) {
-    return plain_select(row, n, k, reject_inf, out, scratch);
+    const uint32_t m = plain_select(row, n, k, reject_inf, out, scratch);
+    std::sort(out, out + m, [](const TopCand& a, const TopCand& b) noexcept { return a.id < b.id; });
+    return m;
 }
 
 Pick fast_pick(const banz::spec::PairTables& t, const PairMax& pm, DotFn dot, std::vector<TopCand>& work,

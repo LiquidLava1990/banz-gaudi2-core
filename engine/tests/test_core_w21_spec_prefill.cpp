@@ -390,6 +390,159 @@ void test_cold_prefill_chunk_isolation() {
     }
 }
 
+void test_warm_hit_aging_hol_and_align() {
+    check(pt::normalize_align_grain(0u) == 0u, "align grain 0 stays off");
+    check(pt::normalize_align_grain(128u) == 128u, "align grain 128 valid");
+    check(pt::normalize_align_grain(256u) == 256u, "align grain 256 valid");
+    check(pt::normalize_align_grain(300u) == 0u, "non-power-of-two align grain fails closed");
+    check(pt::normalize_align_grain(8u) == 0u, "sub-min align grain fails closed");
+    check(pt::normalize_align_grain(2048u) == 0u, "over-max align grain fails closed");
+
+    check(pt::apply_align_grain(32142u, 8000u, 2048u, 256u) == 1906u,
+          "unaligned tail trims to next 256 boundary (34048)");
+    check(((32142u + 1906u) % 256u) == 0u, "trimmed chunk lands exactly on 256 boundary");
+    check(pt::apply_align_grain(34048u, 6094u, 2048u, 256u) == 2048u,
+          "aligned offset keeps full 2048 chunk");
+    check(pt::apply_align_grain(32142u, 500u, 2048u, 256u) == 500u,
+          "final tail smaller than cap runs in one shot");
+    check(pt::apply_align_grain(32142u, 8000u, 64u, 256u) == 64u,
+          "cap smaller than alignment pad never stalls");
+
+    // Warm 40K prompt with 39.8K prefix hit is SHORT (NOT cold) and mixes with decode
+    {
+        sc::SchedConfig cfg{};
+        cfg.max_slots                 = 8u;
+        cfg.max_positions             = 65536u;
+        cfg.solo_prefill_budget       = 2048u;
+        cfg.concurrent_prefill_budget = 512u;
+        cfg.prefill_chunk_isolate     = true;
+        sc::BatchScheduler sched(cfg);
+        (void)sched.admit(1u, 16u, 128u, 0u, -1, nullptr, 16u);
+        (void)sched.admit(2u, 40000u, 64u, 0u, -1, nullptr, 39800u);
+        const sc::StepPlan plan = sched.plan_step();
+        check(!plan.decodes.empty() && plan.prefills.size() == 1u &&
+                  plan.prefills[0].req_id == 2u && plan.prefills[0].chunk_len == 200u &&
+                  !plan.cold_prefill_isolated,
+              "warm 40K hit (200 uncached) runs alongside decode as short prefill");
+    }
+
+    // Cold 40K prompt (resume=0) remains cold even after advancing past 39.8K
+    {
+        sc::SchedConfig cfg{};
+        cfg.max_slots                 = 8u;
+        cfg.max_positions             = 65536u;
+        cfg.solo_prefill_budget       = 2048u;
+        cfg.concurrent_prefill_budget = 512u;
+        cfg.prefill_chunk_isolate     = true;
+        sc::BatchScheduler sched(cfg);
+        uint32_t cold_sid = 0u;
+        (void)sched.admit(1u, 40000u, 64u, 0u, -1, &cold_sid, 0u);
+        sched.commit_prefill(cold_sid, 39800u);
+        check(sched.is_cold_prefill_slot(sched.slot(cold_sid)),
+              "cold 40K prompt stays classified cold across chunks");
+    }
+
+    // SRPT aging + skip patience prevents starvation of older long prompt
+    {
+        sc::SchedConfig cfg{};
+        cfg.max_slots                        = 8u;
+        cfg.max_positions                    = 65536u;
+        cfg.solo_prefill_budget              = 1024u;
+        cfg.concurrent_prefill_budget        = 1024u;
+        cfg.shortest_remaining_prefill_first = true;
+        cfg.srpt_skip_patience               = 2u;
+        sc::BatchScheduler sched(cfg);
+        uint32_t old_sid = 0u;
+        (void)sched.admit(10u, 10000u, 64u, 0u, -1, &old_sid, 0u);
+        for (uint64_t r = 100u; r < 103u; ++r) {
+            uint32_t sid = 0u;
+            (void)sched.admit(r, 1024u, 64u, 0u, -1, &sid, 0u);
+            const sc::StepPlan plan = sched.plan_step();
+            if (r < 102u) {
+                check(!plan.prefills.empty() && plan.prefills[0].req_id == r,
+                      "non-overdue short prompt runs before long prompt");
+            } else {
+                check(!plan.prefills.empty() && plan.prefills[0].req_id == 10u,
+                      "overdue long prompt promoted ahead of short prompt after skip patience");
+            }
+            sched.commit_prefill(plan.prefills[0].slot_id, plan.prefills[0].chunk_len);
+        }
+    }
+
+    // HoL bypass quota forces a cold prefill turn after Q short bypasses
+    {
+        sc::SchedConfig cfg{};
+        cfg.max_slots                 = 8u;
+        cfg.max_positions             = 65536u;
+        cfg.solo_prefill_budget       = 2048u;
+        cfg.concurrent_prefill_budget = 512u;
+        cfg.prefill_chunk_isolate     = true;
+        cfg.cold_prefill_chunk        = 2048u;
+        cfg.hol_bypass_quota          = 2u;
+        sc::BatchScheduler sched(cfg);
+        (void)sched.admit(1u, 16u, 128u, 0u, -1, nullptr, 16u);
+        (void)sched.admit(2u, 8192u, 64u, 0u, -1, nullptr, 0u);
+        (void)sched.admit(3u, 512u, 64u, 0u, -1, nullptr, 0u);
+        const auto p1 = sched.plan_step();
+        check(!p1.decodes.empty() && p1.prefills.size() == 1u && p1.prefills[0].req_id == 3u,
+              "hol bypass step 1 serves short prompt with decode");
+        const auto p2 = sched.plan_step();
+        check(!p2.decodes.empty() && p2.prefills.size() == 1u && p2.prefills[0].req_id == 3u,
+              "hol bypass step 2 serves short prompt with decode");
+        const auto p3 = sched.plan_step();
+        check(p3.decodes.empty() && p3.prefills.size() == 1u && p3.prefills[0].req_id == 2u &&
+                  p3.prefills[0].chunk_len == 2048u && p3.cold_prefill_isolated,
+              "hol bypass step 3 forces cold prefill turn with cold_prefill_chunk=2048");
+    }
+
+    // SRPT + hol_bypass_quota: short exhausts budget before cold is visited, quota still triggers
+    {
+        sc::SchedConfig cfg{};
+        cfg.max_slots                        = 8u;
+        cfg.max_positions                    = 65536u;
+        cfg.solo_prefill_budget              = 2048u;
+        cfg.concurrent_prefill_budget        = 512u;
+        cfg.shortest_remaining_prefill_first = true;
+        cfg.prefill_chunk_isolate            = true;
+        cfg.cold_prefill_chunk               = 2048u;
+        cfg.hol_bypass_quota                 = 2u;
+        sc::BatchScheduler sched(cfg);
+        (void)sched.admit(1u, 16u, 128u, 0u, -1, nullptr, 16u);
+        (void)sched.admit(2u, 8192u, 64u, 0u, -1, nullptr, 0u);
+        (void)sched.admit(3u, 512u, 64u, 0u, -1, nullptr, 0u);
+        const auto s1 = sched.plan_step();
+        check(!s1.decodes.empty() && s1.prefills.size() == 1u && s1.prefills[0].req_id == 3u && s1.cold_prefill_isolated,
+              "srpt hol step 1 serves short with decode and marks cold isolated");
+        const auto s2 = sched.plan_step();
+        check(!s2.decodes.empty() && s2.prefills.size() == 1u && s2.prefills[0].req_id == 3u && s2.cold_prefill_isolated,
+              "srpt hol step 2 serves short with decode and marks cold isolated");
+        const auto s3 = sched.plan_step();
+        check(s3.decodes.empty() && s3.prefills.size() == 1u && s3.prefills[0].req_id == 2u &&
+                  s3.prefills[0].chunk_len == 2048u && s3.cold_prefill_isolated,
+              "srpt hol step 3 forces cold prefill turn with cold_prefill_chunk=2048");
+    }
+
+    // End-to-end align grain through BatchScheduler
+    {
+        sc::SchedConfig cfg{};
+        cfg.max_slots           = 4u;
+        cfg.max_positions       = 65536u;
+        cfg.solo_prefill_budget = 2048u;
+        cfg.prefill_align_grain = 256u;
+        sc::BatchScheduler sched(cfg);
+        uint32_t sid = 0u;
+        (void)sched.admit(7u, 40142u, 32u, 0u, -1, &sid, 32142u);
+        const auto p1 = sched.plan_step();
+        check(p1.prefills.size() == 1u && p1.prefills[0].chunk_len == 1906u,
+              "scheduler trims unaligned first chunk to 256 boundary");
+        sched.commit_prefill(sid, 1906u);
+        const auto p2 = sched.plan_step();
+        check(p2.prefills.size() == 1u && p2.prefills[0].start_offset == 34048u &&
+                  p2.prefills[0].chunk_len == 2048u,
+              "scheduler runs full 2048 aligned second chunk");
+    }
+}
+
 void test_thermal_spec_depth_guard() {
     pt::ThermalPolicyConfig cfg{};
     cfg.enabled = true;
@@ -463,6 +616,7 @@ int main() {
     test_drafter_spec_tree_cap_and_parity();
     test_decoder_stepper_tree_wiring();
     test_cold_prefill_chunk_isolation();
+    test_warm_hit_aging_hol_and_align();
     test_thermal_spec_depth_guard();
     std::printf("test_core_w21_spec_prefill: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

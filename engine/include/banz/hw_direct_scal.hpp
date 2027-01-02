@@ -856,6 +856,7 @@ struct PreparedChain {
     uint32_t mme_eb_emitted     = 0u; // Copied from CompiledChainImages (diagnostic)
     uint32_t mme_eb_elided      = 0u;
     uint32_t mme_eb_deferred    = 0u;
+    uint64_t compile_tag        = 0ULL; // Optional caller-assigned tag copied from CompiledChainImages
 
     bool has_tpc() const noexcept { return tpc_exec_dev_va != 0ULL && tpc_image_bytes != 0u; }
     bool has_mme() const noexcept { return mme_exec_dev_va != 0ULL && mme_image_bytes != 0u; }
@@ -938,6 +939,7 @@ struct CompiledChainImages {
     uint32_t mme_eb_deferred    = 0u; // Non-signaling MME op ends deferred to the next commit
     uint32_t roce_inchain_ar_count = 0u; // Number of ChainOpKind::kRoceInChainAr ops compiled on TPC0
     std::vector<CompiledRoceInChainArBinding> roce_inchain_ar_bindings;
+    uint64_t compile_tag        = 0ULL; // Optional caller-assigned tag copied into PreparedChain
 };
 
 // Byte-level pre-flight verifier for any `PreparedChain` MME Static ECB image containing `op9`

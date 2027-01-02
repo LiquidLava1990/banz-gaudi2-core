@@ -3,6 +3,7 @@
 // stepper, no card: the frames of a greedy request, EOS, the position bound, a refused prompt, a cancel, a failed
 // step, the thinking flag, seeded sampling, pings, a bad line, shutdown, and the 1214 server's effort names.
 
+#include "banz/dsv41_resume_ladder.hpp"
 #include "banz_dsv41_serve.hpp"
 #include "banz/core/serve/kv_mirror.hpp"
 
@@ -1627,6 +1628,41 @@ void test_ladder_never_behind_live() {
 
 } // namespace
 
+// BANZ_DSV41_RESUME_LADDER in the request loop (ladder 40, 21, 8, 5; value 3, so 128 + 19 x 8 = 280 rows run upper
+// layers; pieces of 16). The second prompt goes on from the first one's end: its rows carry the end on the pieces from
+// there and the start P - 280. A third that leaves it below the floor P - 128 is read from the start, one above goes on.
+sv::BatchLoop::TailLadder tail_ladder(const sv::BatchLoop::TailLadderAsk& a) {
+    namespace rl = banz::dsv41::resume_ladder;
+    const rl::Plan p = rl::plan(rl::Ask{a.ladder, a.prompt_len, a.resume_pos, a.piece, a.per_launch, a.keeps});
+    return {p.end, p.from, p.floor};
+}
+
+void test_tail_ladder_in_loop() {
+    const auto on = [](sv::BatchLoop& loop) { loop.set_tail_ladder(&tail_ladder); };
+    const std::vector<int32_t> first = branch(301u, 0u, 1);
+    std::vector<int32_t>       next  = first;
+    for (int32_t i = 0; i < 599; ++i) next.push_back((i * 11) % 50 + 10);
+    const auto leaves = [&](uint32_t at) {
+        std::vector<int32_t> ids(next.begin(), next.begin() + at);
+        for (int32_t i = 0; i < 40; ++i) ids.push_back(80 + i % 9);
+        return ids;
+    };
+    const LadderRun off = ladder_run({first, next, leaves(700u)}, true, "3");
+    const LadderRun run = ladder_run({first, next, leaves(700u)}, true, "3", {}, on);
+    const LadderRun up  = ladder_run({first, next, leaves(790u)}, true, "3", {}, on);
+    check(off.resumed.size() == 2u && off.first_end[1] == 0 && off.first_from[1] == 0, "tail ladder unset: no ladder on a tail");
+    check(run.resumed.size() == 1u && !off.resumed.empty() && run.resumed[0] == off.resumed[0], "tail ladder: resumes where off does");
+    if (run.resumed.empty() || up.resumed.size() != 2u) return check(false, "tail ladder: a cut above the floor goes on");
+    const int32_t at = int32_t(run.resumed[0]);
+    check(run.first_from[1] == 900 - 280, "tail ladder: start 620, got " + std::to_string(run.first_from[1]));
+    check(run.first_end[1] == at + (620 - at) / 16 * 16 && run.first_end[1] % 16 != 0,
+          "tail ladder: end on pieces from " + std::to_string(at) + ", got " + std::to_string(run.first_end[1]));
+    check(run.rows[1] == off.rows[1], "tail ladder: the same rows are read");
+    check(run.rows[2] >= 740u, "tail ladder: a cut at 700, below the floor 772, reads from the start");
+    check(up.resumed[1] == 790u, "tail ladder: a cut at 790, above the floor, goes on");
+    check(off.stale == 0u && run.stale == 0u && up.stale == 0u, "tail ladder: no stale ring row read");
+}
+
 int main() {
     ::setenv("BANZ_DSV41_PREFIX_REUSE", "1", 1);  // read once, by the first match of a prompt over 64 tokens
     ::setenv("BANZ_PROMPT_LADDER", "1", 1);  // read once; only a stepper that gives a ladder runs one
@@ -1645,6 +1681,7 @@ int main() {
     test_ladder_never_behind_live();
     test_ladder_layers_in_loop();
     test_ladder_turn_in_loop();
+    test_tail_ladder_in_loop();
     test_solo_pieces_alone();
     test_solo_pieces_join_and_cancel();
     test_solo_pieces_reuse_and_host_ram();
@@ -1654,6 +1691,9 @@ int main() {
     for (uint32_t chats : {1u, 2u, 4u, 8u, 12u, 16u, 24u}) test_non_finite_draw_ends_only_its_chat(chats);
     check(g_kv_events == 0u, "core KV copy off: no row event reaches it");
     g_core_kv = true;  // the same loops again, each row event compared with the core pool's copy
+    test_ladder_layers_in_loop();
+    test_ladder_turn_in_loop();
+    test_tail_ladder_in_loop();
     test_host_tier_brings_a_chat_back();
     test_a_second_cut_reads_no_row_of_the_longer_chat();
     test_a_cut_below_a_restored_window_reads_no_unknown_row();

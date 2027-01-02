@@ -260,6 +260,11 @@ inline std::unique_ptr<serve::BatchLoop> make_serve_loop(const ge::ModelGraphSpe
     cfg.concurrent_prefill_budget = std::clamp(prompt_rows, 1u, room);
     cfg.shortest_beside           = serve::beside_writers::shortest_beside();
     cfg.prefill_chunk_isolate     = serve::prefill_thermal::prefill_chunk_isolate_from_env();
+    cfg.cold_prefill_chunk        = serve::prefill_thermal::cold_prefill_chunk_from_env();
+    cfg.srpt_aging_steps          = serve::prefill_thermal::srpt_aging_steps_from_env();
+    cfg.srpt_skip_patience        = serve::prefill_thermal::srpt_skip_patience_from_env();
+    cfg.hol_bypass_quota          = serve::prefill_thermal::hol_bypass_quota_from_env();
+    cfg.prefill_align_grain       = serve::prefill_thermal::prefill_align_grain_from_env();
     cfg.thermal_guard             = serve::prefill_thermal::thermal_policy_from_env();
     inbox.set_token_bound(spec.vocab_size);
     auto loop = std::make_unique<serve::BatchLoop>(stepper, wire, inbox, spec.vocab_size, cfg);

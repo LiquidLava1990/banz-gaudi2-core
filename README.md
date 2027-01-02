@@ -1,7 +1,7 @@
 # Banz Gaudi 2 Core
 
 [![CI](https://github.com/LiquidLava1990/banz-gaudi2-core/actions/workflows/ci.yml/badge.svg)](https://github.com/LiquidLava1990/banz-gaudi2-core/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/LiquidLava1990/banz-gaudi2-core?display_name=tag)](https://github.com/LiquidLava1990/banz-gaudi2-core/releases/tag/v2.2.1)
+[![Release](https://img.shields.io/github/v/release/LiquidLava1990/banz-gaudi2-core?display_name=tag)](https://github.com/LiquidLava1990/banz-gaudi2-core/releases/tag/v2.2.2)
 [![License: AGPL-3.0 + Commercial](https://img.shields.io/badge/License-AGPL--3.0%20%2B%20Commercial-blue.svg)](./COMMERCIAL_LICENSE.md)
 [![Hardware: Intel Gaudi 2](https://img.shields.io/badge/Hardware-Intel%20Gaudi%202-0071C5.svg)](#verified-silicon-highlights)
 
@@ -13,7 +13,8 @@
 
 ## Verified Silicon Highlights (`ds53` & Wave 48, `0/8` Uncorrected ECC)
 
-- **Common Core governance:** `994` switches read (`985` registered + `9` announced, `330` lever keys), `0` model-name violations across `299` core files (`313` in engine repo).
+- **Common Core governance:** `1,005` switches read (`985` registered + `20` announced, `330` lever keys), `0` model-name violations across `299` core files (`313` in engine repo).
+- **Prefill scheduler & resumed-chat tail ladder (`v2.2.2`):** Warm-hit `is_cold_prefill_slot()` fix (checks uncached tokens instead of total prompt length), starvation-free SRPT aging and skip-patience, bounded HOL bypass quota, power-of-two prefill alignment grain, configurable cold prefill chunk, `KvSlotPool::note_tail_ladder()` / `set_tail_ladder()` hook, and standalone slim PyTorch-free Dockerfile.
 - **DeepSeek-V4.1-Flash-1214 TP4 (`ds53`, `262K` ctx, `8/8` exact parity, Vision `4/4 PASS`):** `160.3 tok/s` (`4K 1c`, `+8.7%` vs `ds51`), `232.7 tok/s` (`4K 4c`, `+15.0%`), `379.7 tok/s` (`4K 8c`), `486.6 tok/s` (`4K 12c`), `570.1 tok/s` (`4K 16c`, `+8.4%` vs `ds52`), `90.4 tok/s` (`40K 1c`, `+29.1%` vs `ds51`), `133.5 tok/s` (`40K 2c`, `+13.0%`).
 - **Wave-5 silicon fixes (opt-in off by default):** `L18b` `sum_quarter()` shuffle fix lifted live `DSpine2` `mean_accept` `0.142 -> 2.948` (`L19` fixed Vision `4/4` + 5K prefill; `15.0 ms` drafter latency); `L20` bit-exact `MME_IDX=1` over 4-bit KV pages (`+3.53 GiB/card` free HBM, `8/8` exact, Vision `4/4`); `L21` zero-overhead fused router prune (`4K 4c 245.1 / 8c 385.7 tok/s`, `4/8` parity).
 - **Muse-Glimmer-1.5-30B DP4 (`G4`, `262K` ctx, Vision `5/5 PASS`):** `853.3 tok/s` (`4K 16c`), `715.3 tok/s` (`4K 8c`), `525.0 tok/s` (`14K 8c`); single-card `G4` lifted `40K 1c` `+22.8%` (`49.1 tok/s`) and cut `4K 4c` mid TTFT `-42.9%` (`2.54s`).

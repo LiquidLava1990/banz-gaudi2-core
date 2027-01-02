@@ -23,6 +23,7 @@
 #include "banz/core/setup_watch.hpp"
 #include "banz/core/stdio/line_io.hpp"
 #include "banz/decode_trace.hpp"
+#include "banz/dsv41_resume_ladder.hpp"
 #include "banz/load/pack_table.hpp"
 #include "banz_dsv41_kv_oracle.hpp"
 #include "banz_dsv41_serve.hpp"
@@ -867,6 +868,13 @@ sc::SchedConfig sched_config(const Flags& f, const ss::Config& cfg) {
         }
     }
     if (banz::core::tight::on()) scfg.beside_sizes.assign(ss::row_buckets().begin(), ss::row_buckets().end());
+    namespace pt = banz::core::serve::prefill_thermal;
+    scfg.prefill_chunk_isolate = pt::prefill_chunk_isolate_from_env();
+    scfg.cold_prefill_chunk    = pt::cold_prefill_chunk_from_env();
+    scfg.srpt_aging_steps      = pt::srpt_aging_steps_from_env();
+    scfg.srpt_skip_patience    = pt::srpt_skip_patience_from_env();
+    scfg.hol_bypass_quota      = pt::hol_bypass_quota_from_env();
+    scfg.prefill_align_grain   = pt::prefill_align_grain_from_env();
     return scfg;
 }
 
@@ -943,6 +951,17 @@ bool serve_loop(sv::BatchStepper& adapter, bool batched, const MakeStops& make_s
         loop.set_on_timing([](const sv::RequestTiming& t) { print_timing(t); });
     }
     loop.set_speculation(spec);
+    // Opt in (default off): the prompt ladder for the rest of a prompt that goes on from a kept prefix.
+    bool resume_ladder_bad = false;
+    if (dw::resume_ladder::on_from_env(&resume_ladder_bad)) {
+        loop.set_tail_ladder([](const sv::BatchLoop::TailLadderAsk& a) -> sv::BatchLoop::TailLadder {
+            const auto p = dw::resume_ladder::plan({a.ladder, a.prompt_len, a.resume_pos, a.piece, a.per_launch, a.keeps});
+            return {p.end, p.from, p.floor};
+        });
+        std::fprintf(stderr, "[INFO] BANZ_DSV41_RESUME_LADDER: on\n");
+    } else if (resume_ladder_bad) {
+        std::fprintf(stderr, "[WARN] BANZ_DSV41_RESUME_LADDER takes 0 or 1: off\n");
+    }
 
     std::string given_err;
     if (auto given = banz::core::serve::GivenTexts::from_env(given_err); given != nullptr) {

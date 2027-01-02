@@ -20,12 +20,22 @@
 namespace banz::core::serve::prefill_thermal {
 
 inline constexpr const char* kPrefillChunkIsolateEnv = "BANZ_CORE_PREFILL_CHUNK_ISOLATE";
+inline constexpr const char* kColdPrefillChunkEnv    = "BANZ_CORE_COLD_PREFILL_CHUNK";
+inline constexpr const char* kSrptAgingStepsEnv      = "BANZ_CORE_SRPT_AGING_STEPS";
+inline constexpr const char* kSrptSkipPatienceEnv    = "BANZ_CORE_SRPT_SKIP_PATIENCE";
+inline constexpr const char* kHolBypassQuotaEnv      = "BANZ_CORE_HOL_BYPASS_QUOTA";
+inline constexpr const char* kPrefillAlignGrainEnv   = "BANZ_CORE_PREFILL_ALIGN_GRAIN";
 inline constexpr const char* kThermalSpecGuardEnv    = "BANZ_CORE_THERMAL_SPEC_GUARD";
 
 inline constexpr uint32_t kDefaultColdPrefillChunk    = 1024u;
 inline constexpr uint32_t kMinColdPrefillChunk        = 64u;
 inline constexpr uint32_t kMaxColdPrefillChunk        = 4096u;
 inline constexpr uint32_t kDefaultColdPromptThreshold = 4096u;
+inline constexpr uint32_t kMaxSrptAgingSteps          = 10000u;
+inline constexpr uint32_t kMaxSrptSkipPatience        = 1000u;
+inline constexpr uint32_t kMaxHolBypassQuota          = 64u;
+inline constexpr uint32_t kMinAlignGrain              = 16u;
+inline constexpr uint32_t kMaxAlignGrain              = 1024u;
 
 inline constexpr float    kDefaultPowerLimitW = 580.0f;
 inline constexpr float    kDefaultTempLimitC  = 76.0f;
@@ -54,9 +64,47 @@ inline bool thermal_spec_guard_from_env() noexcept {
     return parse_switch(std::getenv(kThermalSpecGuardEnv));
 }
 
+inline uint32_t parse_u32(const char* raw, uint32_t fallback = 0u) noexcept {
+    if (raw == nullptr || raw[0] == '\0') return fallback;
+    char* end = nullptr;
+    const unsigned long val = std::strtoul(raw, &end, 10);
+    if (end == raw || *end != '\0' || val > 0xFFFFFFFFul) return fallback;
+    return static_cast<uint32_t>(val);
+}
+
 inline constexpr uint32_t clamp_cold_prefill_chunk(uint32_t requested) noexcept {
     if (requested == 0u) return kDefaultColdPrefillChunk;
     return std::clamp(requested, kMinColdPrefillChunk, kMaxColdPrefillChunk);
+}
+
+inline constexpr uint32_t normalize_align_grain(uint32_t grain) noexcept {
+    if (grain < kMinAlignGrain || grain > kMaxAlignGrain) return 0u;
+    return (grain & (grain - 1u)) == 0u ? grain : 0u;
+}
+
+inline uint32_t cold_prefill_chunk_from_env() noexcept {
+    return clamp_cold_prefill_chunk(parse_u32(std::getenv(kColdPrefillChunkEnv), 0u));
+}
+inline uint32_t srpt_aging_steps_from_env() noexcept {
+    return std::min(parse_u32(std::getenv(kSrptAgingStepsEnv), 0u), kMaxSrptAgingSteps);
+}
+inline uint32_t srpt_skip_patience_from_env() noexcept {
+    return std::min(parse_u32(std::getenv(kSrptSkipPatienceEnv), 0u), kMaxSrptSkipPatience);
+}
+inline uint32_t hol_bypass_quota_from_env() noexcept {
+    return std::min(parse_u32(std::getenv(kHolBypassQuotaEnv), 0u), kMaxHolBypassQuota);
+}
+inline uint32_t prefill_align_grain_from_env() noexcept {
+    return normalize_align_grain(parse_u32(std::getenv(kPrefillAlignGrainEnv), 0u));
+}
+
+// Aligns a non-final chunk end down to a multiple of `grain` when starting at an unaligned offset.
+inline constexpr uint32_t apply_align_grain(uint32_t prefilled, uint32_t rem, uint32_t cap, uint32_t grain) noexcept {
+    if (grain == 0u || rem <= cap || (prefilled % grain) == 0u) return std::min(rem, cap);
+    const uint64_t end         = uint64_t(prefilled) + uint64_t(cap);
+    const uint64_t aligned_end = (end / uint64_t(grain)) * uint64_t(grain);
+    if (aligned_end > uint64_t(prefilled)) return static_cast<uint32_t>(aligned_end - uint64_t(prefilled));
+    return std::min(rem, cap);
 }
 
 struct ColdPrefillPolicy {

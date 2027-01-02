@@ -36,10 +36,10 @@ public:
         l->backend.compile_fn = [this](const std::vector<ge::ChainOpSpec>& ops, const ge::ChainBuildOptions& o,
                                        ge::CompiledChainImages& out, std::string* e) {
             if (!ge::compile_chain_images(ops, banz::testing::sm1_sync(), o, out, e)) {
-                compiled_.resize(next_);  // the step size is given up: none of its chains is launched
                 return false;
             }
             keep(ops);
+            out.compile_tag = compiled_.size();
             ++compiles;
             return true;
         };
@@ -49,7 +49,6 @@ public:
         if (how_.room != 0u) {
             l->arena.set_cpu_room([this, a = &l->arena](size_t bytes) {
                 if (a->capacity_bytes() + bytes <= how_.room) return true;
-                compiled_.resize(next_);  // this try of the step size is given up
                 refused = true;
                 return false;
             });
@@ -60,7 +59,7 @@ public:
         return l;
     }
 
-    size_t   compiled() const { return compiled_.size(); }  // chains so far; a launch finds its own when they launch in that order first
+    size_t   compiled() const { return compiled_.size(); }  // chains compiled so far; launch dispatches by compile_tag
     uint32_t launches = 0u, waits = 0u, compiles = 0u;
     bool     refused = false;  // the pool had no room once
     bool     reverse_groups = false;  // launches that do not wait for each other run last first: the result must not change
@@ -112,14 +111,15 @@ private:
         }
     }
 
-    // A step size is compiled and then launched before the next one is: a new image is the next compiled chain.
+    // Dispatches by the 1-based compile_tag copied from CompiledChainImages into PreparedChain.
     bool launch(const ge::PreparedChain& ch, std::string* err) {
         if (fail_next) return *err = "launch refused", false;
         if (!arena->overlaps_dev_va(ch.tpc_exec_dev_va, 1u)) return *err = "an image whose memory was given back", false;
+        if (ch.compile_tag == 0u || ch.compile_tag > compiled_.size()) {
+            return *err = "unknown compiled chain tag", false;
+        }
         ++launches;
-        const auto [it, fresh] = images_.try_emplace(ch.tpc_exec_dev_va, next_);
-        next_ += fresh ? 1u : 0u;
-        const std::vector<ge::ChainOpSpec>& ops = compiled_[it->second];
+        const std::vector<ge::ChainOpSpec>& ops = compiled_[ch.compile_tag - 1u];
         for (size_t i = 0u, end = 0u; i < ops.size(); i = end) {
             for (end = i + 1u; reverse_groups && end < ops.size() && sibling(ops[end]);) ++end;
             for (size_t k = end; k > i; --k) {
@@ -154,8 +154,6 @@ private:
     std::deque<Sum>                           staged_;
     std::vector<std::vector<ge::ChainOpSpec>> compiled_;
     std::deque<ge::MmeDescriptorTemplate>     templates_;
-    std::map<uint64_t, size_t>                images_;
-    size_t                                    next_ = 0u;
 };
 
 }  // namespace

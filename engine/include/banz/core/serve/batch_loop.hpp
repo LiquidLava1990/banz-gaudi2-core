@@ -797,6 +797,20 @@ public:
     void set_sched_hooks(SchedHooks* hooks) noexcept { hooks_ = hooks; }
     // BANZ_CORE_RW_ORDER (rw_hook.hpp): the step kind before each plan; nullptr: off, every step as before.
     void set_rw_order(rw_hook::Hook* order) noexcept { rw_ = order; }
+    // The prompt ladder of a prompt that goes on from `resume` cached rows, given by the model's addon: {end, start
+    // before alignment, floor}, all 0 for none. Unset: such a prompt runs every layer, as before.
+    struct TailLadder {
+        uint32_t end = 0u, from = 0u, floor = 0u;
+    };
+    struct TailLadderAsk {
+        banz::core::PromptLadder  ladder{};
+        uint32_t                  prompt_len = 0u, resume_pos = 0u, piece = 0u;
+        bool                      per_launch = false;
+        std::span<const uint32_t> keeps{};
+    };
+    using TailLadderFn = TailLadder (*)(const TailLadderAsk&);
+    void set_tail_ladder(TailLadderFn fn) noexcept { tail_ladder_ = fn; }
+
     // The prefix stops (stops.hpp, the model's switch); nullptr: off, every step exactly as before.
     // With the stops on, chats wait for a stop in the queue: every one gets a queued heartbeat at least every
     // prefix_stops::kHeldBeatMs, so the server keeps its wait limit over them and their clients see them live.
@@ -1594,11 +1608,22 @@ private:
         slot_ladder_end_[sid]  = 0;
         slot_ladder_from_[sid] = 0;
         slot_turn_keep_[sid]   = 0u;
-        if (!banz::core::prompt_ladder_on() || resume_pos > 0u) return;
+        if (!banz::core::prompt_ladder_on() || (resume_pos > 0u && tail_ladder_ == nullptr)) return;
         const uint32_t                 room = stepper_.max_prefix_truncate_room();
         const banz::core::PromptLadder l    = banz::core::serve_ladder(stepper_.prompt_ladder(), room, ladder_layers_,
                                                                        kKvHostPageTokens, plen, turn);
         const std::vector<uint32_t> keeps = stops_ != nullptr ? stops_->planned(sid) : std::vector<uint32_t>{};
+        if (resume_pos > 0u) {
+            const TailLadder t = tail_ladder_({l, plen, resume_pos, stepper_.prompt_piece_rows(), ladder_layers_ > 0u, keeps});
+            if (t.end == 0u) return;
+            slot_ladder_end_[sid]  = static_cast<int32_t>(t.end);
+            slot_ladder_from_[sid] = static_cast<int32_t>(t.from);
+            slot_cut_floor_[sid]   = std::max(slot_cut_floor_[sid], t.floor);
+            sched_.set_solo_until(sid, t.end);
+            if (kv_events_ != nullptr) kv_events_->laddered(sid, t.floor);
+            if (ladder_layers_ == 3u) note_turn_keep(sid, plen, turn, t.floor);
+            return;
+        }
         const uint32_t end = banz::core::ladder_end_keeping(l, plen, stepper_.prompt_piece_rows(), keeps);
         if (end == 0u) return;
         const uint32_t from = ladder_layers_ > 0u ? banz::core::ladder_from_keeping(l, plen, end, keeps) : end;
@@ -2119,6 +2144,7 @@ private:
     // batched GPU step instead of serializing behind long cold prefills.
     // Returns the short-tail slots it packed (the caller that runs the plan counts them, note_packed).
     uint32_t pack_short_tail_prefills(sched::StepPlan& plan) {
+        if (plan.cold_prefill_isolated && plan.decodes.empty()) return 0u;
         uint32_t budget = plan.effective_prefill_budget;
         if (max_batch_rows_ > 0u && plan.decodes.empty()) {
             budget = std::min<uint32_t>(budget, max_batch_rows_);
@@ -2164,6 +2190,10 @@ private:
             if (remaining == 0u || scheduled[sid] != 0u) return;
             const sched::SlotInfo& s = sched_.slot(sid);
             if (s.state != sched::SlotState::kPrefill || s.cancelled || s.prefilled >= s.prompt_len) return;
+            if (sched_.config().prefill_chunk_isolate && !plan.decodes.empty() && sched_.is_cold_prefill_slot(s)) {
+                plan.cold_prefill_isolated = true;
+                return;
+            }
             const uint32_t prompt_rem = s.prompt_len - s.prefilled;
             uint32_t       slot_cap   = remaining;
             if (max_slot_chunk > 0u) slot_cap = std::min<uint32_t>(slot_cap, max_slot_chunk);
@@ -2171,7 +2201,10 @@ private:
             if (s.piece_stop > s.prefilled) slot_cap = std::min<uint32_t>(slot_cap, s.piece_stop - s.prefilled);
             if (slot_cap == 0u) return;
             if (whole_only && prompt_rem > slot_cap) return;
-            const uint32_t chunk = std::min<uint32_t>(prompt_rem, slot_cap);
+            const uint32_t chunk = whole_only
+                                       ? std::min<uint32_t>(prompt_rem, slot_cap)
+                                       : prefill_thermal::apply_align_grain(
+                                             s.prefilled, prompt_rem, slot_cap, sched_.config().prefill_align_grain);
             if (chunk == 0u) return;
             const bool is_final = (s.prefilled + chunk == s.prompt_len);
             packed.push_back(sched::ScheduledPrefill{s.slot_id, s.req_id, s.prefilled, chunk, is_final, s.needs_reset});
@@ -3291,6 +3324,7 @@ private:
     std::vector<std::vector<int32_t>> slot_tokens_;
     std::vector<bool>                 slot_needs_resume_;
     std::vector<uint32_t>             slot_cut_floor_;  // the fewest tokens the slot's window rings can go on from
+    TailLadderFn                      tail_ladder_ = nullptr;  // set_tail_ladder
     std::vector<int32_t>              slot_ladder_end_;  // BANZ_PROMPT_LADDER: the slot's prompt ladder end (note_ladder)
     std::vector<int32_t>              slot_ladder_from_;  // BANZ_CORE_LADDER_LAYERS: its start before alignment (0: off)
     std::vector<uint32_t>             slot_turn_keep_;  // value 3: its last message's kept start (0: none)

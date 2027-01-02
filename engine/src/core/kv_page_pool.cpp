@@ -314,6 +314,17 @@ bool KvSlotPool::note_ladder(uint32_t slot, uint32_t floor) noexcept {
     return true;
 }
 
+// The same for an admitted chat that goes on from kept rows. A floor the high mark has passed (a longer chat was cut)
+// binds at once, a later one when the rows reach it.
+bool KvSlotPool::note_tail_ladder(uint32_t slot, uint32_t floor) noexcept {
+    if (!idle(slot)) return false;
+    SlotExtent& e = extents_[slot];
+    if (e.device_len == 0u || floor <= e.device_len || floor > e.reserved) return false;
+    uint32_t& at = floor <= e.high_mark ? e.cut_floor : e.ladder_floor;
+    at           = std::max(at, floor);
+    return true;
+}
+
 // The new chat maps the whole pages of the prefix and gets its own copy of a partial last page, so every page either
 // chat writes next is private.
 CutResult KvSlotPool::share_prefix(uint32_t src, uint32_t dst, uint32_t tokens, FrameCopier& copier) {

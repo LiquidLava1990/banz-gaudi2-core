@@ -90,6 +90,30 @@ ANNOUNCED = {
         "cm_loop", ["2", "3", "4", "5", "6"], "4", "the fewest experts a pruned row keeps", text="changes"),
     "BANZ_DSV41_DSA_TOPK": announced(
         "key_search", ["256", "384", "512"], "512", "keys the DeepSeek key index keeps a row", text="changes"),
+    "BANZ_CORE_CM_ECB_POOL_MIB": announced(
+        "cm_loop", [], "", "host ECB pool size in MiB for patched compact MoE chains"),
+    "BANZ_CORE_DECODER_CHAIN_MAX_MIB": announced(
+        "ops", [], "", "maximum host ECB arena bytes in MiB for cached decoder chains"),
+    "BANZ_CORE_LAUNCH_KEEP_MAIN_CAP": announced(
+        "ops", [], "", "maximum main cached launch count retained by launch_keep"),
+    "BANZ_CORE_LAUNCH_KEEP_PARK_CAP": announced(
+        "ops", [], "", "maximum parked launch count retained by launch_keep"),
+    "BANZ_LOCK_REASONING_EFFORT": announced(
+        "ops", ["0", "1"], "0", "1 locks server-side reasoning effort globally against client overrides"),
+    "BANZ_CORE_COLD_PREFILL_CHUNK": announced(
+        "prefill_thermal_guard", [], "1024", "cold prefill isolated chunk size in tokens (64 to 4096)"),
+    "BANZ_CORE_SRPT_AGING_STEPS": announced(
+        "prefill_thermal_guard", [], "0", "steps a waiting prefill ages before SRPT promotes it FIFO (0 = off)"),
+    "BANZ_CORE_SRPT_SKIP_PATIENCE": announced(
+        "prefill_thermal_guard", [], "0", "times a newer shorter prefill may skip a waiting one (0 = off)"),
+    "BANZ_CORE_HOL_BYPASS_QUOTA": announced(
+        "prefill_thermal_guard", [], "0", "max consecutive short-prefill bypasses before forcing a cold chunk (0 = off)"),
+    "BANZ_CORE_PREFILL_ALIGN_GRAIN": announced(
+        "prefill_thermal_guard", ["0", "16", "32", "64", "128", "256", "512", "1024"], "0",
+        "power-of-two chunk-end alignment grain for unaligned cache-hit prefill tails (0 = off)"),
+    "BANZ_DSV41_RESUME_LADDER": announced(
+        "prompt_ladder", ["0", "1"], "0",
+        "1 runs the prompt ladder on the uncached tail of a resumed DeepSeek chat (cuts upper-layer prefill work)"),
 }
 
 

@@ -2,6 +2,26 @@
 
 All notable changes to `banz-gaudi2-core` *(formerly `banz-gaudi-compiler`)* are documented in this file.
 
+## [v2.2.2] - Common Core Prefill Scheduler Upgrades, Resumed-Chat Tail Ladder, Standalone Slim Dockerfile & Full CPU CI Portability
+
+### Added
+- **Common Core Prefill Scheduler Upgrades (`prefill_thermal_guard.hpp`, `batch_sched.hpp`, `batch_loop.hpp`, `decoder_serve.hpp`, `kv_slot_pool.hpp`, `kv_page_pool.cpp`, `kv_mirror.hpp`):**
+  - Added opt-in `BANZ_CORE_COLD_PREFILL_CHUNK` (`[64, 4096]`, default `1024`), `BANZ_CORE_SRPT_AGING_STEPS` (`0` off), `BANZ_CORE_SRPT_SKIP_PATIENCE` (`0` off), `BANZ_CORE_HOL_BYPASS_QUOTA` (`0` off), and overflow-safe power-of-two `BANZ_CORE_PREFILL_ALIGN_GRAIN` (`[16, 1024]`, `0` off).
+  - Fixed warm cache-hit misclassification in `is_cold_prefill_slot()` by comparing uncached tail length (`prompt_len - initial_resume_pos`) against `cold_prompt_threshold`.
+  - Preserved `cold_prefill_isolated = true` under SRPT with bounded HOL bypass, overdue priority in `short_then_first_come()`, and guarded `pack_short_tail_prefills()` Pass 3 from hijacking forced cold turns.
+  - Added `TailLadder` / `set_tail_ladder()` hook and `KvSlotPool::note_tail_ladder()` for resumed-prompt ladder tracking.
+- **DeepSeek Resumed-Chat Tail Ladder (`addons/dsv41/include/banz/dsv41_resume_ladder.hpp`, `tools/banz_dsv41_runner.cpp`):** Added opt-in `BANZ_DSV41_RESUME_LADDER=1` extending upper-layer (`L21..39`) prompt ladder execution to uncached tails of resumed chats on both aligned and unaligned cache hits.
+- **Standalone Slim PyTorch-Free Dockerfile (`.dockerignore`, `Dockerfile`):** Added a 2-stage `ubuntu:24.04` runtime build with `SHELL ["/bin/bash", "-c"]`, `libcurl3t64-gnutls`, strict `check_ldd` verification, and zero PyTorch or compiler toolchain in the runtime stage.
+
+### Fixed
+- **CPU CI `core_step_forms_check` (`hw_direct_scal.hpp`, `chain_stage.hpp`, `decoder_chain_card.hpp`):** Added optional `compile_tag` copied from `CompiledChainImages` into `PreparedChain` so `ChainCard::launch` dispatches deterministically after `HostEcbArena` VA reuse and out-of-order compilation.
+- **CPU CI `test_core_fast_walk` (`fast_walk.cpp`):** Sorted `plain_select` fallback output by ascending `.id` on both runtime and compile-time non-AVX-512 paths to match the `fast_select` ordering contract.
+- **CPU CI `test_core_full_walk` (`test_core_full_walk.cpp`):** Skipped AVX-512-only `dot_order()` cleanly on non-AVX-512 and non-x86_64 CI runners instead of failing.
+
+### Tests
+- Added unit coverage across `engine/tests/test_core_w21_spec_prefill.cpp`, `tests/test_dsv41_prefill_lift.cpp`, and `tools/test_banz_dsv41_serve.cpp`.
+- Verified `test_core_step_forms` (all 6 parts including `check`: 70/70), `test_core_decoder_chain` (1-card 9,766/9,766 and 2-card 9,807/9,807), `test_core_shared_checks` (26/26), `test_core_block_drafter` (63/63), `test_core_fast_walk`, `test_core_full_walk`, `test_core_w21_spec_prefill`, `test_dsv41_prefill_lift`, and `test_banz_dsv41_serve` (1,848/1,848).
+
 ## [v2.2.1] - Production Concurrency Hardening, Host ECB Arena Reuse, Oversized Chain Splitting & Laid-Out Vision Splice
 
 ### Fixed

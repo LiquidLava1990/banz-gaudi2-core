@@ -86,6 +86,10 @@ struct SchedConfig {
     uint32_t                             cold_prefill_chunk      = prefill_thermal::kDefaultColdPrefillChunk;
     uint32_t                             cold_prompt_threshold   = prefill_thermal::kDefaultColdPromptThreshold;
     uint32_t                             cold_decode_burst_steps = 1u;
+    uint32_t                             srpt_aging_steps        = 0u;  // BANZ_CORE_SRPT_AGING_STEPS
+    uint32_t                             srpt_skip_patience      = 0u;  // BANZ_CORE_SRPT_SKIP_PATIENCE
+    uint32_t                             hol_bypass_quota        = 0u;  // BANZ_CORE_HOL_BYPASS_QUOTA
+    uint32_t                             prefill_align_grain     = 0u;  // BANZ_CORE_PREFILL_ALIGN_GRAIN
     prefill_thermal::ThermalPolicyConfig thermal_guard{};  // BANZ_CORE_THERMAL_SPEC_GUARD
     zos::AdaptiveZosPolicy               zos_policy{};
 };
@@ -117,7 +121,10 @@ struct SlotInfo {
     uint64_t  req_id              = 0u;
     SlotState state               = SlotState::kFree;
     uint32_t  prompt_len          = 0u;
+    uint32_t  initial_resume_pos  = 0u;
     uint32_t  prefilled           = 0u;
+    uint32_t  waited_steps        = 0u;
+    uint32_t  skipped_steps       = 0u;
     uint32_t  output_tokens       = 0u;
     uint32_t  max_tokens          = 0u;
     uint32_t  prefill_budget_hint = 0u;
@@ -294,6 +301,15 @@ public:
     prefill_thermal::ThermalGuardDecision guard_spec_depth(uint32_t requested_depth) const noexcept {
         return prefill_thermal::apply_thermal_spec_guard(requested_depth, thermal_reading_, cfg_.thermal_guard);
     }
+    bool is_cold_prefill_slot(const SlotInfo& s) const noexcept {
+        const uint32_t initial_uncached =
+            s.prompt_len > s.initial_resume_pos ? (s.prompt_len - s.initial_resume_pos) : 0u;
+        return initial_uncached >= cfg_.cold_prompt_threshold;
+    }
+    bool is_overdue_slot(const SlotInfo& s) const noexcept {
+        return (cfg_.srpt_aging_steps > 0u && s.waited_steps >= cfg_.srpt_aging_steps) ||
+               (cfg_.srpt_skip_patience > 0u && s.skipped_steps >= cfg_.srpt_skip_patience);
+    }
     bool has_pending_cold_prefill() const noexcept {
         for (const SlotInfo& s : slots_) {
             if (s.state == SlotState::kPrefill && !s.cancelled && s.prefilled < s.prompt_len &&
@@ -336,21 +352,35 @@ public:
             plan.decodes.clear();
             plan.active_decode_count = 0u;
         }
-        const bool cold_pending = cfg_.prefill_chunk_isolate && has_pending_cold_prefill();
+        const bool cold_pending  = cfg_.prefill_chunk_isolate && has_pending_cold_prefill();
         const bool short_pending = cfg_.prefill_chunk_isolate && has_pending_short_prefill();
-        if (cold_pending && kind == banz::core::rw::StepKind::kMixed && !plan.decodes.empty() && !short_pending) {
-            plan.cold_prefill_isolated = true;
-            if (cold_decode_streak_ < cfg_.cold_decode_burst_steps) {
-                ++cold_decode_streak_;
-                kind = banz::core::rw::StepKind::kWrite;
-            } else {
-                cold_decode_streak_ = 0u;
+        bool force_cold_turn     = false;
+        if (cold_pending && kind == banz::core::rw::StepKind::kMixed && !plan.decodes.empty()) {
+            if (!short_pending) {
+                plan.cold_prefill_isolated = true;
+                if (cold_decode_streak_ < cfg_.cold_decode_burst_steps) {
+                    ++cold_decode_streak_;
+                    kind = banz::core::rw::StepKind::kWrite;
+                } else {
+                    cold_decode_streak_ = 0u;
+                    plan.decodes.clear();
+                    plan.active_decode_count = 0u;
+                    kind = banz::core::rw::StepKind::kRead;
+                }
+            } else if (cfg_.hol_bypass_quota > 0u && hol_bypass_streak_ >= cfg_.hol_bypass_quota) {
+                plan.cold_prefill_isolated = true;
+                cold_decode_streak_        = 0u;
+                hol_bypass_streak_         = 0u;
+                force_cold_turn            = true;
                 plan.decodes.clear();
                 plan.active_decode_count = 0u;
                 kind = banz::core::rw::StepKind::kRead;
+            } else {
+                plan.cold_prefill_isolated = true;
             }
         } else if (!cold_pending) {
             cold_decode_streak_ = 0u;
+            hol_bypass_streak_  = 0u;
         }
         uint32_t budget = plan.decodes.empty() ? cfg_.solo_prefill_budget : turn_ ? turn_->rows : cfg_.concurrent_prefill_budget;
         if (max_launch_rows > 0u && !plan.decodes.empty()) {
@@ -363,14 +393,18 @@ public:
         }
         if (kind == banz::core::rw::StepKind::kRead && max_launch_rows > 0u) budget = std::min(budget, max_launch_rows);
         if (kind == banz::core::rw::StepKind::kRead) budget = cfg_.beside.cut(budget, writers);
-        if (cold_pending && plan.decodes.empty() && kind != banz::core::rw::StepKind::kWrite && !short_pending) {
+        if (cold_pending && plan.decodes.empty() && kind != banz::core::rw::StepKind::kWrite && (!short_pending || force_cold_turn)) {
             budget = std::min(budget, prefill_thermal::clamp_cold_prefill_chunk(cfg_.cold_prefill_chunk));
             plan.cold_prefill_isolated = true;
-            cold_decode_streak_ = 0u;
+            cold_decode_streak_        = 0u;
         }
         if (kind == banz::core::rw::StepKind::kWrite) budget = 0u;
         plan.effective_prefill_budget = budget;
-        schedule_prefills(plan, budget);
+        schedule_prefills(plan, budget, force_cold_turn);
+        if (cold_pending && short_pending && !plan.decodes.empty() && !plan.prefills.empty() &&
+            plan.cold_prefill_isolated && cfg_.hol_bypass_quota > 0u) {
+            ++hol_bypass_streak_;
+        }
         apply_policy(plan, eos_pending);
         return plan;
     }
@@ -408,6 +442,10 @@ private:
         cfg.cold_prefill_chunk = prefill_thermal::clamp_cold_prefill_chunk(cfg.cold_prefill_chunk);
         if (cfg.cold_prompt_threshold == 0u) cfg.cold_prompt_threshold = prefill_thermal::kDefaultColdPromptThreshold;
         if (cfg.cold_decode_burst_steps == 0u) cfg.cold_decode_burst_steps = 1u;
+        cfg.srpt_aging_steps    = std::min(cfg.srpt_aging_steps, prefill_thermal::kMaxSrptAgingSteps);
+        cfg.srpt_skip_patience  = std::min(cfg.srpt_skip_patience, prefill_thermal::kMaxSrptSkipPatience);
+        cfg.hol_bypass_quota    = std::min(cfg.hol_bypass_quota, prefill_thermal::kMaxHolBypassQuota);
+        cfg.prefill_align_grain = prefill_thermal::normalize_align_grain(cfg.prefill_align_grain);
         return cfg;
     }
 
@@ -455,6 +493,7 @@ private:
         s.order               = ++admitted_;
         s.state               = (resume_pos >= prompt_len) ? SlotState::kDecode : SlotState::kPrefill;
         s.prompt_len          = prompt_len;
+        s.initial_resume_pos  = resume_pos;
         s.prefilled           = resume_pos;
         s.last_pos            = resume_pos > 0u ? static_cast<int32_t>(resume_pos - 1u) : -1;
         s.needs_reset         = (resume_pos == 0u);
@@ -480,10 +519,6 @@ private:
     }
 
     // Rows slot `s` may read this step out of `remaining`: the slot cap, its piece hint and its piece stop cut it.
-    bool is_cold_prefill_slot(const SlotInfo& s) const noexcept {
-        return s.prompt_len >= cfg_.cold_prompt_threshold;
-    }
-
     uint32_t slot_cap(const SlotInfo& s, uint32_t remaining) const noexcept {
         uint32_t cap = remaining;
         if (cfg_.prefill_chunk_isolate && is_cold_prefill_slot(s)) {
@@ -516,7 +551,14 @@ private:
                 order.push_back(idx);
             }
         }
-        std::sort(order.begin(), order.end(), [this](uint32_t a, uint32_t b) noexcept {
+        const bool aging_on = (cfg_.srpt_aging_steps > 0u || cfg_.srpt_skip_patience > 0u);
+        std::sort(order.begin(), order.end(), [this, aging_on](uint32_t a, uint32_t b) noexcept {
+            if (aging_on) {
+                const bool oa = is_overdue_slot(slots_[a]);
+                const bool ob = is_overdue_slot(slots_[b]);
+                if (oa != ob) return oa;
+                if (oa && ob && slots_[a].order != slots_[b].order) return slots_[a].order < slots_[b].order;
+            }
             const uint32_t ra = slots_[a].prompt_len - slots_[a].prefilled;
             const uint32_t rb = slots_[b].prompt_len - slots_[b].prefilled;
             return ra != rb ? ra < rb : a < b;
@@ -527,8 +569,17 @@ private:
     // low number that asks again and again would hold back the questions of the others.
     std::vector<uint32_t> short_then_first_come(uint32_t readers) const {
         std::vector<uint32_t> order = shortest_first(readers);
+        const bool aging_on = (cfg_.srpt_aging_steps > 0u || cfg_.srpt_skip_patience > 0u);
         const auto key = [this](uint32_t i) noexcept { return std::pair{std::bit_width(slots_[i].prompt_len - slots_[i].prefilled - 1u), slots_[i].order}; };
-        std::sort(order.begin(), order.end(), [&key](uint32_t a, uint32_t b) noexcept { return key(a) < key(b); });
+        std::sort(order.begin(), order.end(), [this, aging_on, &key](uint32_t a, uint32_t b) noexcept {
+            if (aging_on) {
+                const bool oa = is_overdue_slot(slots_[a]);
+                const bool ob = is_overdue_slot(slots_[b]);
+                if (oa != ob) return oa;
+                if (oa && ob && slots_[a].order != slots_[b].order) return slots_[a].order < slots_[b].order;
+            }
+            return key(a) < key(b);
+        });
         return order;
     }
     // Every shortest_beside-th step starts with the prompt that came first: chats that ask again and again do not hold a long
@@ -543,27 +594,57 @@ private:
         std::rotate(order.begin(), oldest, oldest + 1);
     }
 
-    void schedule_prefills(StepPlan& plan, uint32_t budget) {
+    void update_prefill_wait_counters(const StepPlan& plan) noexcept {
+        bool ran_cold = false;
+        uint32_t scheduled_mask = 0u;
+        uint64_t max_sched_order = 0u;
+        for (const ScheduledPrefill& p : plan.prefills) {
+            if (p.slot_id < 32u) scheduled_mask |= (1u << p.slot_id);
+            if (p.slot_id < cfg_.max_slots) {
+                if (is_cold_prefill_slot(slots_[p.slot_id])) ran_cold = true;
+                max_sched_order = std::max(max_sched_order, slots_[p.slot_id].order);
+            }
+        }
+        if (ran_cold) hol_bypass_streak_ = 0u;
+        if (cfg_.srpt_aging_steps == 0u && cfg_.srpt_skip_patience == 0u) return;
+        for (SlotInfo& s : slots_) {
+            if (s.state != SlotState::kPrefill || s.cancelled || s.prefilled >= s.prompt_len) continue;
+            if (s.slot_id < 32u && (scheduled_mask & (1u << s.slot_id)) != 0u) {
+                s.waited_steps  = 0u;
+                s.skipped_steps = 0u;
+            } else {
+                ++s.waited_steps;
+                if (max_sched_order > s.order) ++s.skipped_steps;
+            }
+        }
+    }
+
+    void schedule_prefills(StepPlan& plan, uint32_t budget, bool cold_only = false) {
         if (plan.active_prefill_count == 0u || budget == 0u) return;
         uint32_t remaining = budget;
         const bool beside = !cfg_.shortest_remaining_prefill_first && (cfg_.shortest_beside > 0u || turn_) && !plan.decodes.empty();
-        if ((cfg_.shortest_remaining_prefill_first || beside) && plan.active_prefill_count > 1u) {
-            std::vector<uint32_t> order = beside ? short_then_first_come(plan.active_prefill_count) : shortest_first(plan.active_prefill_count);
-            if (beside) let_oldest_in(order);
+        if (cold_only || ((cfg_.shortest_remaining_prefill_first || beside) && plan.active_prefill_count > 1u)) {
+            std::vector<uint32_t> order = beside && !cold_only ? short_then_first_come(plan.active_prefill_count) : shortest_first(plan.active_prefill_count);
+            if (beside && !cold_only) let_oldest_in(order);
             for (uint32_t idx : order) {
-                if (remaining == 0u || (beside && turn_ && turn_->one_prompt && !plan.prefills.empty())) break;
+                if (remaining == 0u || (beside && !cold_only && turn_ && turn_->one_prompt && !plan.prefills.empty())) break;
                 const SlotInfo& s = slots_[idx];
-                if (cfg_.prefill_chunk_isolate && !plan.decodes.empty() && is_cold_prefill_slot(s)) {
+                if (cold_only && !is_cold_prefill_slot(s)) continue;
+                if (!cold_only && cfg_.prefill_chunk_isolate && !plan.decodes.empty() && is_cold_prefill_slot(s)) {
                     plan.cold_prefill_isolated = true;
                     continue;
                 }
-                const uint32_t chunk = std::min(s.prompt_len - s.prefilled, slot_cap(s, remaining));
+                const uint32_t rem   = s.prompt_len - s.prefilled;
+                const uint32_t cap   = slot_cap(s, remaining);
+                const uint32_t chunk = prefill_thermal::apply_align_grain(s.prefilled, rem, cap, cfg_.prefill_align_grain);
+                if (chunk == 0u) continue;
                 const bool     final = (s.prefilled + chunk == s.prompt_len);
                 if (cfg_.ends_apart && !final && !plan.prefills.empty()) break;  // that first token does not wait for it
                 plan.prefills.push_back(ScheduledPrefill{s.slot_id, s.req_id, s.prefilled, chunk, final, s.needs_reset});
                 remaining -= chunk;
                 plan.scheduled_prefill_tokens += chunk;
             }
+            update_prefill_wait_counters(plan);
             return;
         }
         uint32_t last_idx  = prefill_cursor_;
@@ -576,8 +657,10 @@ private:
                 plan.cold_prefill_isolated = true;
                 continue;
             }
+            const uint32_t rem   = s.prompt_len - s.prefilled;
             const uint32_t cap   = reader_cap(s, remaining, plan.active_prefill_count);
-            const uint32_t chunk = std::min(s.prompt_len - s.prefilled, cap);
+            const uint32_t chunk = prefill_thermal::apply_align_grain(s.prefilled, rem, cap, cfg_.prefill_align_grain);
+            if (chunk == 0u) continue;
             const bool     final = (s.prefilled + chunk == s.prompt_len);
             plan.prefills.push_back(ScheduledPrefill{s.slot_id, s.req_id, s.prefilled, chunk, final, s.needs_reset});
             remaining -= chunk;
@@ -586,6 +669,7 @@ private:
             took_any = true;
         }
         if (took_any) prefill_cursor_ = (last_idx + 1u) % cfg_.max_slots;
+        update_prefill_wait_counters(plan);
     }
 
     void apply_policy(StepPlan& plan, uint32_t eos_pending) const noexcept {
@@ -613,6 +697,7 @@ private:
     std::optional<PromptTurn> turn_;
     uint32_t                        beside_steps_       = 0u;  // planned under shortest_beside with two prompts or more
     uint32_t                        cold_decode_streak_ = 0u;
+    uint32_t                        hol_bypass_streak_  = 0u;
     prefill_thermal::ThermalReading thermal_reading_{};
 };
 

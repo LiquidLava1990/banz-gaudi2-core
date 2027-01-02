@@ -64,6 +64,7 @@ void take_compiled_header(const ::ge::CompiledChainImages& c, const ChainBackend
     ch.prepared.tpc_rw_qman_hbm_va = c.tpc_rw_qman_hbm_va;
     ch.prepared.in_chain_sob_reset = c.in_chain_sob_reset;
     ch.prepared.used_sobs          = c.used_sobs;
+    ch.prepared.compile_tag        = c.compile_tag;
 }
 
 // Gives back the hbm_shared images of a chain (no-op for a host staged chain or a backend without HBM staging).

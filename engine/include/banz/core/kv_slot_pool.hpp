@@ -191,6 +191,7 @@ public:
     CutResult  cut(uint32_t slot, uint32_t to_len);
     bool       note_restored(uint32_t slot, uint32_t tokens) noexcept;  // an empty slot admitted for >= tokens
     bool       note_ladder(uint32_t slot, uint32_t floor) noexcept;  // a fresh admitted chat reads a ladder prompt
+    bool       note_tail_ladder(uint32_t slot, uint32_t floor) noexcept;  // the same for a chat that goes on from kept rows
     CutResult  share_prefix(uint32_t src, uint32_t dst, uint32_t tokens, FrameCopier& copier);
     void       clear(uint32_t slot);
 
